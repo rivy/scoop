@@ -1,0 +1,202 @@
+<#
+.SYNOPSIS
+Run a behavior matrix against the fork's `shim.exe` (and `shimgen.exe`) in a throwaway directory.
+
+.DESCRIPTION
+Copies the shim binary into a scratch directory, writes `.shim` configs, and runs each case
+with an exact command line and a controlled environment (inherited SHIM_* variables are
+cleared unless a case sets them). Each case compares the observed behavior with the
+*desired* behavior from `docs/shim-strategy.mkd`:
+
+  PASS    desired behavior observed
+  FAIL    desired behavior not observed (regression or new bug)
+  KNOWN   documented, not-yet-fixed issue still present (see the finding number)
+  FIXED?  a KNOWN issue now behaves as desired -- update `docs/shim-strategy.mkd`
+  SKIP    case not applicable here (e.g. 32-bit OS, missing shimgen.exe)
+
+Inputs:
+  -ShimExe <path>     shim under test (default: supporting\shimexe\shim.exe)
+  -ShimGenExe <path>  shimgen under test (default: supporting\shimexe\shimgen.exe)
+  -WorkDir <path>     scratch directory (default: a new directory under $env:TEMP)
+  -Keep               keep the scratch directory afterwards
+
+Outputs: one line per case plus a summary. Exit code: number of FAIL results (0 = no regressions).
+Permissions: writes only inside -WorkDir; runs the shim against %SystemRoot%\System32\cmd.exe.
+
+.EXAMPLE
+.agents\tools\shim-matrix.ps1
+.EXAMPLE
+.agents\tools\shim-matrix.ps1 -ShimExe supporting\shims\rivy\shim.exe -Keep
+#>
+param(
+    [string] $ShimExe,
+    [string] $ShimGenExe,
+    [string] $WorkDir,
+    [switch] $Keep
+)
+
+$repoRoot = Split-Path -Path (Split-Path -Path (Split-Path -Path $MyInvocation.MyCommand.Path -Parent) -Parent) -Parent
+if (-not $ShimExe) { $ShimExe = Join-Path -Path $repoRoot -ChildPath 'supporting\shimexe\shim.exe' }
+if (-not $ShimGenExe) { $ShimGenExe = Join-Path -Path $repoRoot -ChildPath 'supporting\shimexe\shimgen.exe' }
+if (-not (Test-Path -LiteralPath $ShimExe -PathType Leaf)) { throw "shim-matrix: shim not found: $ShimExe" }
+$ShimExe = (Resolve-Path -LiteralPath $ShimExe).Path
+
+if (-not $WorkDir) { $WorkDir = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ('shim-matrix.' + [guid]::NewGuid().ToString('N').Substring(0, 8)) }
+$null = New-Item -ItemType Directory -Path $WorkDir -Force
+$WorkDir = (Resolve-Path -LiteralPath $WorkDir).Path
+
+$cmdExe = Join-Path -Path $env:SystemRoot -ChildPath 'System32\cmd.exe'
+$utf8NoBom = New-Object -TypeName System.Text.UTF8Encoding -ArgumentList $false
+$results = New-Object -TypeName System.Collections.ArrayList
+
+function Initialize-ShimFixture {
+    # copy the shim as <Name>.exe and write <Name>.shim (unless $Config is $null); returns the exe path
+    # NOTE: $Config is untyped on purpose; a [string] parameter would turn $null into ''
+    param([string] $Name, $Config)
+    $exe = Join-Path -Path $WorkDir -ChildPath "$Name.exe"
+    Copy-Item -LiteralPath $ShimExe -Destination $exe -Force
+    if ($null -ne $Config) {
+        [System.IO.File]::WriteAllText((Join-Path -Path $WorkDir -ChildPath "$Name.shim"), $Config, $utf8NoBom)
+    }
+    $exe
+}
+
+function Invoke-ShimProcess {
+    # run with an exact argument string; SHIM_* cleared, then $Environment applied
+    param([string] $FilePath, [string] $Arguments, [hashtable] $Environment)
+    $psi = New-Object -TypeName System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FilePath
+    $psi.Arguments = $Arguments
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $psi.WorkingDirectory = $WorkDir
+    $inherited = @($psi.EnvironmentVariables.Keys | Where-Object { $_ -like 'SHIM_*' })
+    foreach ($name in $inherited) { $psi.EnvironmentVariables.Remove($name) }
+    if ($Environment) { foreach ($key in $Environment.Keys) { $psi.EnvironmentVariables[$key] = [string]$Environment[$key] } }
+    $process = [System.Diagnostics.Process]::Start($psi)
+    $stdout = $process.StandardOutput.ReadToEnd()
+    $stderr = $process.StandardError.ReadToEnd()
+    $process.WaitForExit()
+    New-Object -TypeName psobject -Property @{ ExitCode = $process.ExitCode; StdOut = $stdout; StdErr = $stderr }
+}
+
+function Add-Result {
+    # record a case; $Known names the documented finding that explains a failure, if any
+    param([string] $Case, [bool] $Ok, [string] $Detail, [string] $Known)
+    $status = 'PASS'
+    if ($Known) { if ($Ok) { $status = 'FIXED?' } else { $status = 'KNOWN' } }
+    elseif (-not $Ok) { $status = 'FAIL' }
+    if ($Known) { $Detail = "$Detail [$Known]" }
+    $null = $results.Add((New-Object -TypeName psobject -Property @{ Status = $status; Case = $Case; Detail = $Detail }))
+}
+
+function Add-Skip {
+    param([string] $Case, [string] $Detail)
+    $null = $results.Add((New-Object -TypeName psobject -Property @{ Status = 'SKIP'; Case = $Case; Detail = $Detail }))
+}
+
+function Get-OneLine {
+    # collapse whitespace and truncate, for one-line result details
+    param([string] $Text, [int] $Max = 160)
+    $line = (($Text -replace '\s+', ' ').Trim())
+    if ($line.Length -gt $Max) { $line = $line.Substring(0, $Max) + '...' }
+    $line
+}
+
+# 1. unquoted absolute path (fork format) + exit code pass-through
+$exe = Initialize-ShimFixture -Name 'abs' -Config "path = $cmdExe`r`n"
+$r = Invoke-ShimProcess -FilePath $exe -Arguments '/c exit 7'
+Add-Result -Case 'unquoted absolute path; exit code passes through' -Ok ($r.ExitCode -eq 7) -Detail "exit=$($r.ExitCode)"
+
+# 2. quoted absolute path (upstream format)
+$exe = Initialize-ShimFixture -Name 'quoted' -Config "path = `"$cmdExe`"`r`n"
+$r = Invoke-ShimProcess -FilePath $exe -Arguments '/c exit 7'
+Add-Result -Case 'quoted absolute path (upstream .shim format)' -Ok ($r.ExitCode -eq 7) -Detail (Get-OneLine -Text "exit=$($r.ExitCode) $($r.StdErr)" -Max 120) -Known 'shim-strategy finding 1'
+
+# 3. relative path, resolved against the shim's own directory
+if ([System.IO.Path]::GetPathRoot($WorkDir) -ieq [System.IO.Path]::GetPathRoot($cmdExe)) {
+    $fromUri = New-Object -TypeName System.Uri -ArgumentList ($WorkDir.TrimEnd('\') + '\')
+    $toUri = New-Object -TypeName System.Uri -ArgumentList $cmdExe
+    $relativePath = [System.Uri]::UnescapeDataString($fromUri.MakeRelativeUri($toUri).ToString()) -replace '/', '\'
+    $exe = Initialize-ShimFixture -Name 'rel' -Config "path = $relativePath`r`n"
+    $r = Invoke-ShimProcess -FilePath $exe -Arguments '/c exit 3'
+    Add-Result -Case "relative path ($relativePath)" -Ok ($r.ExitCode -eq 3) -Detail "exit=$($r.ExitCode)"
+} else {
+    Add-Skip -Case 'relative path' -Detail 'scratch dir and %SystemRoot% are on different drives'
+}
+
+# 4. fixed args come first; caller's argument text passes through verbatim
+$exe = Initialize-ShimFixture -Name 'args' -Config "path = $cmdExe`r`nargs = /d`r`n"
+$r = Invoke-ShimProcess -FilePath $exe -Arguments '/c echo "a  b" c\'
+$out = $r.StdOut.Trim()
+Add-Result -Case 'args prefix + verbatim pass-through' -Ok ($out -eq '"a  b" c\') -Detail "stdout=[$out]"
+
+# 5. --shimgen-* flags are consumed, not passed to the target
+$exe = Initialize-ShimFixture -Name 'flags' -Config "path = $cmdExe`r`n"
+$r = Invoke-ShimProcess -FilePath $exe -Arguments '--shimgen-log /c echo hi'
+$ok = ($r.StdOut -match 'shim: target command') -and ($r.StdOut -match '(?m)^hi\s*$') -and ($r.StdOut -notmatch 'target command.*--shimgen')
+Add-Result -Case '--shimgen-log logs and is stripped' -Ok $ok -Detail (Get-OneLine -Text $r.StdOut)
+
+$r = Invoke-ShimProcess -FilePath $exe -Arguments '--SHIMGEN-NOOP /c exit 9'
+Add-Result -Case '--shimgen-noop (case-insensitive) does not run target' -Ok (($r.ExitCode -eq 0) -and ($r.StdOut -match 'shim: target command')) -Detail "exit=$($r.ExitCode)"
+
+$r = Invoke-ShimProcess -FilePath $exe -Arguments '--shimgen-help'
+Add-Result -Case '--shimgen-help' -Ok (($r.ExitCode -eq 0) -and ($r.StdOut -match 'Shim Arguments')) -Detail "exit=$($r.ExitCode)"
+
+# 6. SHIM_* set for the target in a clean environment
+$exe = Initialize-ShimFixture -Name 'env' -Config "path = $cmdExe`r`n"
+$r = Invoke-ShimProcess -FilePath $exe -Arguments '/c set SHIM_'
+$ok = ($r.StdOut -match [regex]::Escape("SHIM_TARGET=$cmdExe")) -and ($r.StdOut -match 'SHIM_ARGS=/c set SHIM_') -and ($r.StdOut -match 'SHIM_ARG0=')
+Add-Result -Case 'SHIM_TARGET/SHIM_ARG0/SHIM_ARGS set (clean env)' -Ok $ok -Detail (Get-OneLine -Text $r.StdOut)
+
+# 7. foreign SHIM_TARGET inherited from an ancestor should not leak to an unrelated target
+$r = Invoke-ShimProcess -FilePath $exe -Arguments '/c set SHIM_' -Environment @{ SHIM_TARGET = 'C:\ancestor\other.exe'; SHIM_ARGS = 'ancestor-args' }
+$ok = ($r.StdOut -match [regex]::Escape("SHIM_TARGET=$cmdExe"))
+Add-Result -Case 'stale ancestor SHIM_TARGET replaced' -Ok $ok -Detail (Get-OneLine -Text $r.StdOut) -Known 'shim-strategy finding 4 (by design today)'
+
+# 8. System32 target rewritten to Sysnative (what upstream does for i386-header shims)
+if ([System.Environment]::Is64BitOperatingSystem) {
+    $sysnative = Join-Path -Path $env:SystemRoot -ChildPath 'Sysnative\cmd.exe'
+    $exe = Initialize-ShimFixture -Name 'sysnative' -Config "path = $sysnative`r`n"
+    $r = Invoke-ShimProcess -FilePath $exe -Arguments '/c exit 4'
+    Add-Result -Case 'Sysnative path (upstream x86 rewrite)' -Ok ($r.ExitCode -eq 4) -Detail "exit=$($r.ExitCode)" -Known 'shim-strategy finding 2'
+} else {
+    Add-Skip -Case 'Sysnative path' -Detail '32-bit OS'
+}
+
+# 9. missing config
+$exe = Initialize-ShimFixture -Name 'noconfig' -Config $null
+$r = Invoke-ShimProcess -FilePath $exe -Arguments ''
+Add-Result -Case 'missing .shim reports error, exit 1' -Ok (($r.ExitCode -eq 1) -and ($r.StdErr -match "Couldn't find noconfig\.shim")) -Detail "exit=$($r.ExitCode)"
+
+# 9b. config present but without a `path` line
+$exe = Initialize-ShimFixture -Name 'nopath' -Config "args = /c exit 8`r`n"
+$r = Invoke-ShimProcess -FilePath $exe -Arguments ''
+Add-Result -Case '.shim without path reports error, exit 1' -Ok (($r.ExitCode -eq 1) -and ($r.StdErr -notmatch 'Unhandled Exception')) -Detail (Get-OneLine -Text "exit=$($r.ExitCode) $($r.StdErr)" -Max 120) -Known 'shim-strategy finding 6'
+
+# 10. shimgen: sidecar mode, and --embed (config resource overrides any sidecar)
+if (Test-Path -LiteralPath $ShimGenExe -PathType Leaf) {
+    $genOut = Join-Path -Path $WorkDir -ChildPath 'gen.exe'
+    $null = & $ShimGenExe --output $genOut --path $cmdExe --args '/d'
+    $r = Invoke-ShimProcess -FilePath $genOut -Arguments '/c exit 5'
+    $sidecar = Join-Path -Path $WorkDir -ChildPath 'gen.shim'
+    Add-Result -Case 'shimgen sidecar shim' -Ok (($r.ExitCode -eq 5) -and (Test-Path -LiteralPath $sidecar)) -Detail "exit=$($r.ExitCode)"
+
+    $embOut = Join-Path -Path $WorkDir -ChildPath 'emb.exe'
+    $null = & $ShimGenExe --output $embOut --path $cmdExe --embed
+    [System.IO.File]::WriteAllText((Join-Path -Path $WorkDir -ChildPath 'emb.shim'), "path = C:\does-not-exist.exe`r`n", $utf8NoBom)
+    $r = Invoke-ShimProcess -FilePath $embOut -Arguments '/c exit 6'
+    Add-Result -Case 'shimgen --embed (resource overrides sidecar)' -Ok ($r.ExitCode -eq 6) -Detail "exit=$($r.ExitCode)"
+} else {
+    Add-Skip -Case 'shimgen cases' -Detail "not found: $ShimGenExe"
+}
+
+foreach ($result in $results) { Write-Output ('{0,-7} {1} :: {2}' -f $result.Status, $result.Case, $result.Detail) }
+$failCount = @($results | Where-Object { $_.Status -eq 'FAIL' }).Count
+$summary = ($results | Group-Object -Property Status | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' '
+Write-Output "shim-matrix: $summary (shim: $ShimExe; scratch: $WorkDir)"
+
+if (-not $Keep) { Remove-Item -LiteralPath $WorkDir -Recurse -Force -ErrorAction SilentlyContinue }
+exit $failCount

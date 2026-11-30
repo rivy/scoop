@@ -1,0 +1,71 @@
+---
+name: port-feature
+description: Re-implement one of this fork's features on top of current upstream Scoop, on the port branch (merge plan Phase 2), with tests, then update the feature inventory. Use when asked to "port", "carry over", "bring forward", or "re-apply" a fork feature (shim flavor, scoop.cmd environment pipe, long paths, scoop disable, variants, curl downloader, ...) onto the upstream-based branch, or to check whether upstream already covers one.
+---
+
+<!-- spell-checker:ignore () shimgen oneline pathspec -->
+
+# Port a fork feature onto upstream
+
+The fork diverged from upstream in 2015. A direct merge conflicts in 54 files, so features are **re-implemented** on a branch based on upstream, one at a time ([`../../../docs/merge-plan.mkd`](../../../docs/merge-plan.mkd)). This skill covers one feature, that is, one row of the inventory in [`../../../docs/fork-status.mkd`](../../../docs/fork-status.mkd#feature-inventory).
+
+## 0. Preconditions
+
+- The decisions the feature depends on are made (D1-D6 in the merge plan; for example variants need D2, vendoring needs D3, shim defaults need D4). If one isn't, stop and ask; don't decide it yourself.
+- The port branch exists, based on upstream (placeholder name `port/up-0.6`, from `up/master`). If it doesn't, ask before creating it. Never merge `up/*` into the fork line, and never push without being asked.
+- Read [`../../project-guide.mkd`](../../project-guide.mkd). Note that the **port branch follows upstream's conventions** (PowerShell 5.1+, upstream style and tests), not the fork's PowerShell 2 rules, unless D1 says otherwise.
+
+## 1. Pin down the feature
+
+1. Find its inventory row: fork commits, upstream status, planned action.
+2. Read the fork implementation at the fork tip, not from memory:
+
+   ```text
+   git show <fork-commit> --stat
+   git show <fork-tip>:<path>
+   git log --oneline <merge-base>..<fork-tip> -- <paths>
+   ```
+
+3. Write down the **behavior** to preserve (inputs, outputs, edge cases), separately from the fork's code structure. The port reproduces behavior, not code.
+
+## 2. Verify what upstream has now
+
+Upstream moves quickly; check the actual ref:
+
+```text
+git fetch up
+git grep -n -i '<pattern>' up/master '--' lib libexec bin
+git show up/master:lib/<file>.ps1
+git log --oneline -S'<identifier>' up/master -- <paths>
+```
+
+In PowerShell 7, quote the pathspec separator (`'--'`); see [`../../os-gotchas.mkd`](../../os-gotchas.mkd).
+
+Outcomes:
+
+- **Upstream fully covers it**: switch the row to **Drop**, record which upstream function/command replaces it (and any behavior difference), and stop porting.
+- **Partial**: port only the missing behavior, as an extension of upstream's code (a new option, config value, or function), not a parallel implementation.
+- **Absent**: port it, keeping it in its own functions or files where possible so future upstream merges stay small.
+- Watch for **name clashes** (upstream already has `Invoke-ExternalCommand`; `@` means version upstream) and **semantic clashes** (for example upstream's shim path quoting and Sysnative rewrite).
+
+## 3. Port with tests
+
+1. Work on the port branch (or a topic branch off it).
+2. Write or port tests first where practical: upstream uses Pester (`test/bin/test.ps1`, `test/Scoop-*.Tests.ps1`). Cover the behaviors from step 1.3.
+3. Implement against upstream's structure (`lib/system.ps1` for env/PATH, `lib/download.ps1` for downloads, `get_shim_path`/`shim()` in `lib/core.ps1` for shims, and so on).
+4. Run upstream's test suite and linting (its CI config is under `.github/workflows/`), plus the feature's own tests. For shim work, also follow [`../shim-work/SKILL.mkd`](../shim-work/SKILL.mkd).
+5. Exercise the behavior manually, with `$env:SCOOP` (and `$env:SCOOP_GLOBAL`) pointing at a scratch directory.
+
+## 4. Commit
+
+Follow [`../../spec-commits.mkd`](../../spec-commits.mkd). One feature per commit or short series, for example `change ~ (shim) add 'rivy' shim flavor selectable via 'scoop config shim'`. Add a `# [refs]` section naming the original fork commits (short SHAs) so the history can be followed across the eventual `-s ours` join.
+
+## 5. Update the records
+
+- Inventory row in `docs/fork-status.mkd`: action -> **Ported** (with the commit), or **Drop** (with the upstream replacement).
+- Any decision or ordering change in `docs/merge-plan.mkd`; shim-specific outcomes in `docs/shim-strategy.mkd`.
+- Run `.agents\tools\check-style.ps1 -Changed -Fix` on the docs.
+
+## 6. Report
+
+Say what was ported or dropped, the tests added and their results, behavior differences from the fork version, and anything left for the user to decide. Phase 3 (`git merge -s ours` of the old fork tip) happens only after **every** Preserve row is ported or explicitly deferred; don't do it as part of a single feature port.

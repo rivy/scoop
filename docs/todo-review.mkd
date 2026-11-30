@@ -1,0 +1,74 @@
+<!DOCTYPE markdown><meta charset="utf-8" content="text/markdown" lang="en">
+
+# Review of `TODO.mkd` (Scoop download-cache backfill)
+
+Review of [`TODO.mkd`](../TODO.mkd) (added in `81699462`) against the code in this fork and in upstream (`up/master`, v0.6.0). The TODO's direction is sound; the points below are corrections, gaps, and a simpler implementation route.
+
+See also: [fork status](fork-status.mkd) &middot; [merge plan](merge-plan.mkd)
+
+## What checks out
+
+Upstream's `cache_path` (`lib/core.ps1`, `up/master`) matches the TODO's formulas:
+
+```powershell
+$underscoredUrl = $url -replace '[^\w\.\-]+', '_'
+$filePath = Join-Path $cachedir "$app#$version#$underscoredUrl"   # legacy name
+if (Test-Path $filePath) { return $filePath }                     # "migration. Remove this 6 months after the feature ships."
+$sha = (Get-FileHash -Algorithm SHA256 -InputStream <UTF-8 bytes of $url>).Hash.ToLower().Substring(0, 7)
+$extension = [System.IO.Path]::GetExtension($url)
+$filePath = $filePath -replace "$underscoredUrl", "$sha$extension"  # current name
+```
+
+Upstream supports `md5`, `sha1`, `sha256`, and `sha512` hashes, with no prefix meaning `sha256` (`lib/download.ps1`). The fork's `lib/install.ps1` supports the same set.
+
+## Corrections
+
+1. **There are three cache naming schemes, not two.** This fork (`tr-wip.x`) writes neither upstream format. Its `cache_path` is in `lib/install.ps1`:
+
+   ```text
+   <app-name>@<version>@@<underscored-url>
+   ```
+
+   (`$(app_name $app)` drops the bucket and variant; `scoop cache` splits names on `@`). The backfill must also look for this name. Otherwise, files cached by this fork are never found by the "legacy" step.
+
+2. **Don't call upstream `cache_path` naively for the "current" name.** It *returns the legacy name whenever that file exists*, so it can't be used to compute the destination during migration. Compute both names explicitly (or factor out a helper that returns both) instead of reimplementing the formula in a slightly different way.
+
+3. **Extension edge cases.** `GetExtension` runs on the *whole URL* (verified on Windows PowerShell 5.1 and `pwsh` 7):
+
+   | URL | extension |
+   | --- | --- |
+   | `https://x/y.zip?raw=1` | `.zip?raw=1` (contains `?`, which is invalid in Windows file names) |
+   | `https://x/f.exe#/dl.7z` | `.7z` (Scoop's rename fragment) |
+   | `https://x/dl?id=3` | (empty) |
+
+   The tool must produce exactly what Scoop produces (including the fragment). Any URL whose computed name is not a valid file name should be reported in its own category (it would fail inside Scoop too), not silently "fixed".
+
+## Gaps to add
+
+* **URL vs. download location.** The cache name hashes the manifest URL *including* any `#/name.ext` fragment, but the request must be made without the fragment (upstream handles this in `lib/download.ps1`).
+* **Which manifests count.** Use the bucket's manifest directory (`bucket/` subdirectory if present, else the root; upstream `Find-BucketDirectory` logic) and skip non-manifest JSON (editor settings, `package.json`, schema files). Skip `autoupdate` blocks: they are templates (`$version`, `$match...`), not downloadable URLs.
+* **`url`/`hash` alignment.** `url` and `hash` may each be a string or an array, at the top level or under `architecture.{64bit,32bit,arm64}`. Pair them by index; report count mismatches.
+* **Nightly / unhashed manifests.** Upstream turns `version: nightly` into `nightly-<yyyyMMdd>` and skips verification. These can't be backfilled meaningfully and belong in their own report category.
+* **Older versions.** The bucket's current manifests only describe current versions, so legacy cache files for *older* versions can't be verified against them. Option: walk the bucket's git history (`git log -p -- <manifest>`) to recover `(version, url, hash)` triples, verify old cache files against them, and rename them.
+* **Hash collisions in practice.** Collisions only matter within the same `<app>#<version>#` prefix (7 hex digits = 28 bits), so they are vanishingly unlikely; still detect and report them as the TODO says.
+* **Offline dependency set.** Besides `depends`, include the helpers implied by manifest content (7-Zip for archives, `innounp` for `innosetup: true`, `lessmsi` for MSI, `dark` for WiX bundles), plus Scoop itself and the bucket repositories, for a true offline reinstall.
+* **Sequencing with the merge.** While this fork still runs `tr-wip.x` code, Scoop reads the `@` names. A tool that writes only upstream `#` names helps only after the cut-over ([merge plan](merge-plan.mkd), step 2.12). Either run it as part of the cut-over, or give it an option to write fork-format names too.
+
+## Simpler implementation route (after the port)
+
+Upstream already has most of the download path:
+
+* `scoop download <app> [-a <arch>] [-f] [-s]` resolves manifest URLs per architecture, downloads into the cache under the current naming, and verifies hashes.
+* The cache directory honors `$env:SCOOP_CACHE` and `scoop config cache_path`, so a **backup cache** can be filled by running the same command with `SCOOP_CACHE` pointed at the backup directory. The resulting files use the same names and can be copied directly to a new host.
+
+So the new tool (for example `bin/cache-backfill.ps1`, following upstream's `bin/checkhashes.ps1` style, and dot-sourcing `lib/`) mainly needs to:
+
+1. enumerate manifests and `(app, version, arch, url, hash)` entries;
+2. for each entry, check in order: current name (verify) -> backup cache -> fork `@` name -> upstream legacy `#` name, then verify and copy to the current name (temporary file + rename);
+3. otherwise call the `scoop download` logic;
+4. emit the summary categories listed in the TODO, plus "invalid computed file name" and "nightly/unverifiable".
+
+## Housekeeping
+
+* The file is `TODO.mkd` (upper-case); it was referred to as `ToDO.mkd`.
+* The `rivy/bucket` URL is still to be added (the TODO says so); it is also needed for merge decision D2 (variant naming).

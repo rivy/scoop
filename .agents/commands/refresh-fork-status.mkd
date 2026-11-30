@@ -1,0 +1,18 @@
+---
+name: refresh-fork-status
+description: Re-measure how the fork has diverged from upstream (counts, trial-merge conflicts, branch uniqueness, upstream changes affecting the feature inventory) and update docs/fork-status.mkd with current, dated facts.
+---
+
+<!-- spell-checker:ignore () -->
+
+# Refresh fork status
+
+Bring [`../../docs/fork-status.mkd`](../../docs/fork-status.mkd) up to date with the repository as it is now.
+
+1. **Fetch (ask first if unsure).** `git fetch --all --prune` updates remote-tracking refs only. It is safe, but it uses the network, so mention it. Or run the tool with `-Fetch`.
+2. **Measure.** Run `.agents\tools\fork-divergence.ps1 -ListConflicts` (and again with `-Upstream up/develop` if the plan targets develop). Save the output to the session scratch area.
+3. **Compare.** Diff the numbers against the doc's *Divergence* and *Fork branches* tables: merge-base, fork-only/upstream-only counts, tips, conflict count, branches with unique commits.
+4. **Upstream changes.** List what upstream added since the last refresh: `git log --oneline <old-upstream-tip>..up/master` (the old tip is in the doc), plus new release tags. For each inventory row marked **Preserve** or *verify*, check whether upstream now provides the feature, using `git grep -n <pattern> up/master '--' lib libexec bin` and `git show up/master:<file>`. Never answer from memory.
+5. **Update the doc.** Edit the tables and the inventory in place. Keep the snapshot date at the top current, and note which upstream ref the facts come from. Mark anything you could not verify as *verify*.
+6. **Ripple.** If a row's action changed (for example upstream now covers a feature), update [`../../docs/merge-plan.mkd`](../../docs/merge-plan.mkd) phases and [`../../docs/project-summary.mkd`](../../docs/project-summary.mkd) "Current work" if affected.
+7. **Finish.** Run `.agents\tools\check-style.ps1 -Changed -Fix`, then summarize what changed (numbers before -> after, rows whose action changed). Commit only if asked, with a message like `docs ~ refresh fork status (up/master <short-sha>)`.

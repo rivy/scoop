@@ -70,6 +70,8 @@ This repository is a fork of upstream [Scoop](https://github.com/ScoopInstaller/
 * [Shim strategy](docs/shim-strategy.mkd) &middot; design of the fork's `shim.exe`/`shimgen.exe` and CMD shims, and how they are preserved
 * [TODO review](docs/todo-review.mkd) &middot; notes on [`TODO.mkd`](TODO.mkd) (download-cache backfill)
 
+AI coding agents: start at [`AGENTS.md`](AGENTS.md); agent rules, commands, skills, and tools are in [`.agents/`](.agents/README.mkd).
+
 Inspiration
 -----------
 

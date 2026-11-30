@@ -1,0 +1,102 @@
+<!DOCTYPE markdown><meta charset="utf-8" content="text/markdown" lang="en">
+
+# Project Summary
+
+Orientation for the developer and for future agentic work (AI coding agents) on this repository: what the project is, how it is laid out, the conventions it follows, what is in progress, and where it is headed. Last reviewed: 2026-11-29.
+
+Read next, as needed: [fork status](fork-status.mkd) (evidence and feature inventory) &middot; [merge plan](merge-plan.mkd) (roadmap) &middot; [shim strategy](shim-strategy.mkd) &middot; [TODO review](todo-review.mkd)
+
+## What this project is
+
+`rivy/scoop` is a long-lived fork of [Scoop](https://github.com/ScoopInstaller/Scoop), the command-line installer for Windows. It branched from upstream on 2015-09-01 and has developed independently since (258 fork commits vs. 9,071 upstream commits as of upstream v0.6.0).
+
+Distinguishing goals of the fork:
+
+* **Runs on old systems**: Windows 7 SP1+ with PowerShell 2+. Upstream now requires PowerShell 5.
+* **Zero-prerequisite bootstrap**: `7z`, `curl`, MinGit, and Newtonsoft.Json are vendored in `vendor/`, so a fresh install needs nothing else.
+* **CMD as a first-class shell**: `scoop.cmd` can update itself while running, and `scoop` can change the *calling* CMD session's environment (the environment pipe).
+* **Enhanced shims**: its own `shim.exe` and `shimgen.exe` (target info via `SHIM_*`, Chocolatey-style `--shimgen-*` flags, embedded configs, relocatable relative paths). See [shim strategy](shim-strategy.mkd).
+* **App variants**: `[bucket/]name[@variant]`, backed by `name@variant.json` manifests.
+* Other additions: `scoop disable`, long-path (`\\?\`) removal, an optional `curl` downloader, careful PATH ordering, and install/self-update from alternate forks and CDNs.
+
+## Repository orientation
+
+| Path | Role |
+| --- | --- |
+| `bin/scoop.ps1` | entry point; parses the hidden `-__updateRestart` / `-__CMDenvpipe` parameters, then dispatches `scoop <cmd>` to `libexec/scoop-<cmd>.ps1` |
+| `bin/install.ps1` | bootstrap installer (run via `iex` from a CDN URL; see `README.md`) |
+| `lib/core.ps1` | central library: paths, config, `env`, messaging, PATH helpers, `shim()`, `scoop.cmd` generator |
+| `lib/install.ps1` | install/uninstall flow, downloads (`curl`), hashing, `cache_path`, shim creation per manifest |
+| `lib/{buckets,manifest,depends,decompress,versions,config,getopt,help,commands}.ps1` | buckets and manifest lookup (variant-aware), dependency order, extraction, versions, options |
+| `libexec/scoop-*.ps1` | one file per subcommand (`install`, `update`, `disable`, `list`, `which`, `cache`, ...) |
+| `supporting/shimexe/` | `shim.cs`, `shimgen.cs`, `build.ps1`, editor-only `*.csproj`, committed `shim.exe` / `shimgen.exe` |
+| `vendor/` | vendored binaries (`7z`, `curl`, MinGit origin zip, Newtonsoft.Json, PSScriptAnalyzer) |
+| `bucket/` | minimal default bucket (`7zip`, `curl`, `git`) |
+| `buckets.json` | known buckets (used by remote search) |
+| `dbin/*.cmd` | developer tools: `test`, `test+summarize`, `critique`, `checkver`, `uninstall` |
+| `test/` | Pester tests; `00-Project.Tests.ps1` enforces style rules; `01-Project-Origin.Tests.ps1` checks install origin/branch values |
+| `docs/` | fork documentation (this file and its siblings) |
+| `AGENTS.md`, `CLAUDE.md`, `.agents/` | agent-facing instructions, rules, commands, skills, and tools (`CLAUDE.md` is a one-line `@AGENTS.md` bridge) |
+| `TODO.mkd` | planned download-cache backfill tool (reviewed in [TODO review](todo-review.mkd)) |
+
+Typical flows:
+
+* **Install:** `scoop install x` -> `libexec/scoop-install.ps1` -> `lib/install.ps1` (resolve manifest, download to cache, verify hash, extract, PATH/env, `create_shims`) -> `lib/core.ps1` `shim()`.
+* **Shims:** `shim()` always writes `name.ps1`. Executables get a copy of `shim.exe` named `name.exe` plus `name.shim`. `.bat`/`.cmd`/`.ps1` targets get `name.cmd`. `scoop.ps1` itself gets the special update-safe `scoop.cmd`.
+
+## Remotes and branches
+
+| Remote | Repository | Notes |
+| --- | --- | --- |
+| `wan` | `rivy/scoop` (GitHub) | this fork; primary |
+| `gl` | `rivy/ladle` (GitLab) | mirror of `wan` branches |
+| `up` | `lukesampson/scoop` -> `ScoopInstaller/Scoop` | upstream |
+| `fork` | `rivy/ladle` (GitHub) | legacy 2015 contribution branches |
+
+* Active line: **`tr-wip.x`** ("trial release, work in progress, extended"), built on `tr-wip`. The README install URLs and the AppVeyor badge point at `tr-wip`.
+* `tr-v2` is the 2016 PowerShell v2 trial release (an ancestor). `wan/xrf.repro` holds unmerged reproducible-shim-build commits. `wan/tr-xp` holds unmerged Windows XP experiments.
+* The working checkout is usually a **detached `HEAD`** at `wan/tr-wip.x`. Create a local branch before committing.
+
+## Conventions, building, and testing
+
+The canonical, detailed versions live in `.agents/` (readable by people too), so they are kept in one place:
+
+* [`.agents/project-guide.mkd`](../.agents/project-guide.mkd): setup, workflows (build, test, lint, tools), coding conventions (PowerShell 2 rules, C# 5, text-file rules, Markdown rules), and gotchas.
+* [`.agents/spec-commits.mkd`](../.agents/spec-commits.mkd): commit messages (`type ~ (scope) summary`, `# [why]` bodies, binaries committed separately, no AI attribution).
+* [`.agents/project-structure.mkd`](../.agents/project-structure.mkd): directory and function maps, and how the pieces fit.
+
+In short: every text file is UTF-8 without BOM, CRLF, with a final newline and no trailing whitespace (enforced by `test/00-Project.Tests.ps1`, which scans all files); new Markdown files use `.mkd`; `bin/`, `lib/`, `libexec/` stay PowerShell 2 compatible; tests run in Windows PowerShell 5.1 with Pester 4.x (`dbin\test.cmd`); a quick style check is `.agents\tools\check-style.ps1 -Changed`.
+
+## Current work (as of 2026-11-29)
+
+| When | Item | State |
+| --- | --- | --- |
+| 2026-09 / 2026-10 | Shim overhaul on `tr-wip.x`: shim rules revised, `shim.csproj`, `shimgen.exe` (sidecar or embedded config, embedded template), `--shimgen-*` flags, VERSIONINFO | committed |
+| 2026-11-08 | `TODO.mkd`: tool to backfill the download cache under upstream's checksum naming, with an optional backup cache for offline reinstall | planned; reviewed in [TODO review](todo-review.mkd) |
+| 2026-11-17 | Fork vs. upstream analysis, merge plan, shim strategy docs (`docs/`), README "Fork notes", `TODO.mkd` pointer | written; **not yet committed** |
+| 2026-11-29 | This summary; README/TODO links committed (`fbe6e27e`) | summary written; `docs/` not yet committed |
+| 2026-11-29 | Agent scaffolding from the `AI-seed-repo` seed: `AGENTS.md`, `CLAUDE.md`, `.agents/` (guide, structure, commit spec, OS gotchas, commands, skills, tools `check-style` / `shim-matrix` / `fork-divergence`) | written; not yet committed |
+| 2026-11-29 | `shim-matrix` found shim finding 6 (a `.shim` without `path` crashes) | documented in [shim strategy](shim-strategy.mkd) |
+
+## Future plans
+
+Roadmap, detailed in the [merge plan](merge-plan.mkd):
+
+1. **Decide D1-D6** (PowerShell baseline, variant syntax, vendoring, shim default and path style, upstream base, branch names). The recommendations are in the plan, but none are decided yet.
+2. **Re-port onto upstream** (`up/master` v0.6.0) instead of merging. A direct merge conflicts in 54 files. Port the shim flavor first (`supporting/shims/rivy/`, `scoop config shim rivy`), then the CMD shims, `scoop.cmd` update safety and environment pipe, long paths, `disable`, PATH rules, the vendored bootstrap, variants, and install retargeting.
+3. **Fix the shim compatibility issues** found in testing: quoted `path` crash, Sysnative rewrite vs. the AnyCPU shim, relative paths in `Get-ShimTarget`, stale `SHIM_*` inheritance. Merge the reproducible build from `wan/xrf.repro`, and extend it to `shimgen.exe`.
+4. **Join the histories** with `git merge -s ours` of the old fork tip once every **Preserve** item is ported; then cut a new release branch (for example `tr-v3`) and update the README URLs and badge.
+5. **Cache backfill tool** (the TODO), after the port, covering all three cache naming schemes.
+6. **Ongoing:** merge upstream releases regularly; consider upstreaming self-contained features.
+
+Open inputs: the `rivy/bucket` URL (for the TODO and for the variant decision D2).
+
+## Notes for agentic work
+
+Agent instructions start at [`AGENTS.md`](../AGENTS.md) (Claude Code reaches it through `CLAUDE.md`) and continue in [`.agents/`](../.agents/README.mkd): rules and gotchas in the project guide, reusable prompts in `commands/` (`pre-commit-check`, `refresh-fork-status`), recipes in `skills/` (`port-feature`, `shim-work`, `rewrite-commits`), and scripts in `tools/` (`check-style`, `shim-matrix`, `fork-divergence`).
+
+The essentials, in case nothing else is read:
+
+* The feature inventory in [fork status](fork-status.mkd#feature-inventory) is the master checklist; update it when a feature is ported, dropped, or re-scoped.
+* Verify claims about upstream from the repository (`git show up/master:<path>`, `git grep ... up/master '--' <paths>`), never from memory.
+* Never `git merge up/*` into the fork line; never rewrite, force-push, or push without being asked; preserve `shim.exe` / `shimgen.exe`.

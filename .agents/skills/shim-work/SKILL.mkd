@@ -1,0 +1,39 @@
+---
+name: shim-work
+description: Change, build, and verify this fork's shim launcher (`supporting/shimexe/shim.cs`, `shimgen.cs`, `build.ps1`) or the PowerShell that writes shims (`shim()` and `shim_scoop_cmd_code*` in lib/core.ps1). Use for shim bug fixes (for example the quoted-path or Sysnative findings), new `--shimgen-*` flags or SHIM_* behavior, shimgen features, reproducible builds, or porting the shim into upstream's `supporting/shims/` layout.
+---
+
+<!-- spell-checker:ignore () shimgen shimexe Sysnative csc RCDATA -->
+
+# Shim work
+
+The fork's `shim.exe` and `shimgen.exe` are a **must-preserve** feature. Design, behavior, and the open compatibility findings are in [`../../../docs/shim-strategy.mkd`](../../../docs/shim-strategy.mkd); read it before changing anything.
+
+## Constraints
+
+- C# 5 only, so it builds with the .NET Framework `csc.exe` (no SDK). The `*.csproj` files (`LangVersion 5`) exist for editor IntelliSense only; they are not the build.
+- Keep the `.shim` format readable by both this shim and upstream's (`key = value`; upstream writes `path = "<absolute>"` with quotes).
+- Behavior that must not regress: verbatim pass-through of the caller's command line, exit-code pass-through, the target owns console signals, `SHIM_TARGET`/`SHIM_ARG0`/`SHIM_ARGS`, `--shimgen-*` flags consumed, embedded `SHIM_CONFIG` overrides the sidecar.
+- `shimgen.exe` embeds `shim.exe` as the managed resource `shim.exe`; the resource name must match `TemplateResourceName` in `shimgen.cs` and the `/resource:` in `build.ps1`. The `SHIM_CONFIG` resource name must match in both sources.
+
+## Steps
+
+1. **Baseline.** Run `.agents\tools\shim-matrix.ps1` before changing anything and save the output. `KNOWN` lines are the documented open findings; `FAIL` lines are regressions.
+2. **Change the source** (`shim.cs` / `shimgen.cs` / `build.ps1`, or `lib/core.ps1` for how shims are written). If fixing a documented finding, keep the fix minimal and note its number.
+3. **Build.** `powershell -File supporting\shimexe\build.ps1` (builds `shim.exe`, then `shimgen.exe` with `shim.exe` embedded). Make sure both `.exe` files changed. If you need reproducible output, see "Reproducible builds" in the shim strategy doc; the work lives on the unmerged `wan/xrf.repro` branch.
+4. **Verify.** Run `.agents\tools\shim-matrix.ps1` again.
+   - No `FAIL` allowed.
+   - A fixed finding shows `FIXED?`: update the finding in `docs/shim-strategy.mkd`, and update the matrix case in `.agents/tools/shim-matrix.ps1` so it is no longer marked `-Known`.
+   - New behavior gets a new matrix case (keep cases independent; clear inherited `SHIM_*`, which `Invoke-ShimProcess` already does).
+5. **Test by hand** where the matrix can't reach: a GUI target with `--shimgen-gui`, Ctrl-C delivered to a long-running target, a path with spaces and quotes, a long path. Do it in a scratch directory, never in `%LOCALAPPDATA%\scoop\shims`.
+6. **`scoop.cmd` / CMD shims** (`shim_scoop_cmd_code*`): test an in-place `scoop update` from CMD (the running batch file gets rewritten), and that process-level `env` changes reach the calling CMD session through the pipe file. Keep compatibility with older, "update-naive" `scoop.cmd` files (the padding/`goto` prefix).
+7. **Commit** per [`../../spec-commits.mkd`](../../spec-commits.mkd): source change first (`fix ~ (shim) ...` / `change ~ (shim) ...`), then the rebuilt binaries separately (`update 'shim.exe' and 'shimgen.exe' (includes <what>)`). Run `.agents\tools\check-style.ps1 -Changed` first. The C# sources are TAB-indented (an existing exception), so don't reformat them in the same commit.
+
+## Porting into upstream's layout
+
+When doing merge plan step 2.1 (also follow [`../port-feature/SKILL.mkd`](../port-feature/SKILL.mkd)):
+
+- Target layout: `supporting/shims/rivy/` with the sources, `build.ps1`, both binaries, `checksum.sha256`, `checksum.sha512`, and `version.txt` (upstream's convention for shim flavors).
+- Add `'rivy'` to the `get_shim_path` switch (`scoop config shim rivy`).
+- Apply the compatibility fixes first: accept a quoted `path` (finding 1); handle Sysnative for the AnyCPU shim (finding 2); resolve relative paths in `Get-ShimTarget` (finding 3); exit cleanly when `path` is missing (finding 6).
+- Point the matrix at the new binary: `.agents\tools\shim-matrix.ps1 -ShimExe supporting\shims\rivy\shim.exe -ShimGenExe supporting\shims\rivy\shimgen.exe`.

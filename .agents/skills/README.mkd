@@ -1,0 +1,23 @@
+<!-- markdownlint-disable fenced-code-language -->
+<!-- spell-checker:ignore () frontmatter subdirectory shimgen -->
+
+# Skills
+
+Reusable task recipes, one per subdirectory:
+
+```
+skills/
+  <skill-name>/
+    SKILL.mkd     # frontmatter (name, description) + step-by-step instructions
+    ...           # optional helper scripts / references
+```
+
+Make `description` specific about *when* to use the skill; that's what an agent matches against. Reference project docs by relative path back to [`../project-guide.mkd`](../project-guide.mkd) and [`../project-structure.mkd`](../project-structure.mkd) instead of duplicating them.
+
+These are plain files, not a tool's native skill feature. An agent uses one because [`../../AGENTS.md`](../../AGENTS.md) tells it to read this directory, so keep each `SKILL.mkd` self-contained and list new ones in the index below.
+
+| Skill | Use for |
+| --- | --- |
+| [`port-feature/`](port-feature/SKILL.mkd) | Re-implementing one fork feature on the upstream-based port branch (merge plan Phase 2): verify upstream, port with tests, update the inventory |
+| [`shim-work/`](shim-work/SKILL.mkd) | Any change to `shim.cs` / `shimgen.cs` / `build.ps1` or to how shims are written: build, test with the shim matrix, keep upstream compatibility, commit binaries separately |
+| [`rewrite-commits/`](rewrite-commits/SKILL.mkd) | Rewriting a range of commits (WIP snapshots, one giant commit, ...) into small, single-concern, repo-style commits without changing the range's final tree (generic; copied unchanged from the seed) |

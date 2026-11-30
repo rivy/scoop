@@ -1,0 +1,94 @@
+<!-- spell-checker:ignore () libexec shimexe shimgen lessmsi innosetup oosource Newtonsoft dbin -->
+
+# Project structure
+
+Layout of the current fork line (`tr-wip.x`). Upstream's very different layout is summarized in [`../docs/fork-status.mkd`](../docs/fork-status.mkd#how-upstream-changed-as-of-upmaster-v060).
+
+## Top-level layout
+
+| Path | Contents |
+| --- | --- |
+| `bin/` | `scoop.ps1` (entry point/dispatcher), `install.ps1` (bootstrap installer, run via `iex` from a CDN URL) |
+| `lib/` | shared PowerShell libraries, dot-sourced by commands (see below) |
+| `libexec/` | one script per subcommand: `scoop-<command>.ps1` |
+| `supporting/shimexe/` | shim sources (`shim.cs`, `shimgen.cs`), `build.ps1`, editor-only `*.csproj`, committed `shim.exe` / `shimgen.exe` (`obj/`, `bin/` are git-ignored build output) |
+| `vendor/` | vendored binaries: `7z/`, `curl/`, `git/` (MinGit origin zip), `Newtonsoft.Json/`, `PSScriptAnalyzer/1.3.0/`; originals kept under `<tool>/.origin/` |
+| `bucket/` | minimal default bucket: `7zip.json`, `curl.json`, `git.json` |
+| `buckets.json` | known buckets (name -> repo URL), used by remote search |
+| `dbin/` | developer tools (`test.cmd`, `test+summarize.cmd`, `critique.cmd`, `checkver.cmd`, `uninstall.cmd`) |
+| `test/` | Pester tests (below) |
+| `docs/` | human-facing fork documentation (`.mkd`) |
+| `.agents/` | agent-facing docs, commands, skills, tools (this directory) |
+| `AGENTS.md`, `CLAUDE.md` | agent entry point; Claude Code bridge |
+| `README.md`, `TODO.mkd` | project README; planned cache-backfill tool |
+| `.appveyor.yml` | CI (AppVeyor; sets `TEST_ALL`) |
+
+## `lib/`: layout
+
+| File | Role |
+| --- | --- |
+| `core.ps1` | paths/dirs, `$default` origin table, messaging, `env`, PATH helpers, `shim()` and the `scoop.cmd` generator, JSON (Newtonsoft), app-name parsing (variants) |
+| `install.ps1` | install/uninstall pipeline: manifest -> download (`curl`, cache) -> hash check -> extract/installer -> PATH/env -> shims/shortcuts; `cache_path` |
+| `manifest.ps1` | manifest lookup (`manifest_path` is variant-aware), JSON parse, installed-manifest/install-info persistence, architecture-specific fields (`arch_specific`, `url`, `hash`, `installer`, ...) |
+| `buckets.ps1` | bucket dirs (incl. `bucket/` subdirectory layout), known buckets, `apps_in_bucket`, `find_manifest` |
+| `depends.ps1` | dependency resolution and install order (variant-aware matching) |
+| `decompress.ps1` | 7-Zip use decisions and `extract_7zip` (vendored `7z`) |
+| `versions.ps1` | version listing/comparison/sorting |
+| `config.ps1` | `~/.scoop` config load/get/set |
+| `commands.ps1` | command discovery (`libexec/` + alias shims) and `exec` |
+| `help.ps1`, `getopt.ps1` | usage/summary extraction from script headers; option parsing |
+
+## `lib/core.ps1`: function map
+
+| Group | Functions |
+| --- | --- |
+| messaging | `error`, `warn`, `info`, `success`, `debug`, `trace`, `abort` |
+| locations | `basedir`, `appsdir`, `shimdir`, `appdir`, `versiondir`, `cachedir`, `rootrelpath`, `fullpath`, `ensure`, `fname`, `strip_ext`, `sanitary_path`, `is_local` |
+| installed state | `installed`, `installed_apps` |
+| paths | `normalize_path` (incl. long-path `\\?\`), `split_pathlist`, `ensure_in_path`, `strip_path`, `remove_from_path`, `ensure_scoop_in_path`, `ensure_robocopy_in_path` |
+| environment | `env` (get/set by target; process-level sets are also written to the CMD environment pipe), `CMD_SET_encode_arg` |
+| files | `dl`, `unzip`, `unzip_old`, `movedir` (robocopy) |
+| shims | `shim`, `shim_scoop_cmd_code`, `shim_scoop_cmd_code_body` |
+| JSON | `ConvertFrom-JsonNET`, `ConvertTo-JsonNET` |
+| app names | `app_parse` (`[bucket/]name[@variant]`), `app_name`, `app_bucket`, `app_variant`, `app_normalize`, `app`, `matching_apps` |
+| misc | `coalesce`, `format`, `is_admin`, `wraptext`, `pluralize`, `Invoke-ExternalCommand` |
+
+## `lib/install.ps1`: function map
+
+| Group | Functions |
+| --- | --- |
+| entry | `install_app`, `ensure_architecture`, `locate`, `nightly_version`, `failed`, `ensure_none_failed`, `prune_installed`, `all_installed` |
+| download/cache | `cache_path`, `app_from_url`, `dl_with_cache`, `dl_progress` (`curl`), `dl_urls`, `cookie_header` |
+| hashes | `hash_for_url`, `check_hash`, `compute_hash` (md5/sha1/sha256/sha512) |
+| extract/install | `unpack_inno`, `run_installer`, `install_msi`, `extract_msi`, `extract_lessmsi`, `lessmsi_config`, `msi_installed`, `install_prog`, `run_uninstaller`, `run`, `args`, `cmd_available` |
+| shims/shortcuts | `shim_def`, `create_shims`, `rm_shim`, `rm_shims`, `create_startmenu_shortcuts`, `startmenu_shortcut`, `rm_startmenu_shortcuts` |
+| PATH/env | `env_add_path`, `env_rm_path`, `env_set`, `env_rm`, `add_first_in_path`, `ensure_install_dir_not_in_path`, `find_dir_or_subdir`, `is_in_dir`, `travel_dir` |
+| hooks/notes | `pre_install`, `post_install`, `show_notes` |
+
+## `libexec/`: commands
+
+`alias`, `bucket`, `cache`, `config`, `create`, `depends`, `disable` (fork-only), `export`, `help`, `home`, `install`, `list`, `reset`, `search`, `status`, `uninstall`, `update`, `which`. Each script's header (`# Usage:`, `# Summary:`, `# Help:`) feeds `scoop help`.
+
+## `test/`: layout
+
+| File | Role |
+| --- | --- |
+| `00-Project.Tests.ps1` | repo-wide: PowerShell syntax, PSScriptAnalyzer (only with `TEST_ALL`), style rules for **all** non-binary files |
+| `01-Project-Origin.Tests.ps1` | origin/branch/CDN values in `$default` and install URLs |
+| `Scoop-*.Tests.ps1` | unit tests per area (`Alias`, `Config`, `Core`, `GetOpts`, `Install`, `Manifest`, `Versions`) |
+| `lib/Scoop-TestLib.ps1` | test helpers |
+| `bin/summarize-results.ps1` | NUnit-XML summary (Pester 3/4) |
+| `fixtures/` | test data (paths with spaces and quotes, packages, zips, shim scripts) |
+
+## How the pieces fit
+
+`bin/scoop.ps1` takes two hidden parameters, `-__updateRestart` and `-__CMDenvpipe`, exports them as `$env:SCOOP__*`, dot-sources `lib/core.ps1` and `lib/commands.ps1`, and runs `exec <command>`. That dispatches to `libexec/scoop-<command>.ps1`, which dot-sources whatever `lib/*.ps1` it needs. `lib/core.ps1` is loaded first everywhere: it defines the Scoop root (`$env:SCOOP` or `%LOCALAPPDATA%\scoop`), the global root, and the `$default` origin table. It also picks up the CMD environment pipe path.
+
+`scoop install x`:
+
+1. `scoop-install.ps1` parses options (`getopt`), resolves dependencies (`depends.ps1`), and calls `install_app` per app.
+2. `install_app` resolves the manifest (`buckets.ps1` / `manifest.ps1`, with variants via `app_parse`) and downloads through `dl_with_cache`. That uses vendored `curl` with a progress display, writing into the cache named by `cache_path`.
+3. It verifies hashes, then extracts (vendored `7z`, `lessmsi`, `innounp`) or runs installer scripts and hooks.
+4. Finally it updates PATH/env (`env_add_path`, `env_set` -> `env`) and creates shims (`create_shims` -> `shim()`).
+
+`shim()` writes `name.ps1` for every target, plus `name.exe` + `name.shim` (a copy of `supporting\shimexe\shim.exe`) or `name.cmd`, depending on the target type. All paths are relative to the shims directory. When the target is `scoop.ps1` itself, `shim_scoop_cmd_code*` generates the update-safe `scoop.cmd`. That shim hands off to a temporary proxy batch file, so `scoop update` can rewrite it mid-run. Any process-level `env` changes made during the run are written to a temporary "pipe" batch file, which the proxy sources into the calling CMD session. Details: [`../docs/shim-strategy.mkd`](../docs/shim-strategy.mkd).
