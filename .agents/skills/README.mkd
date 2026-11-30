@@ -20,4 +20,4 @@ These are plain files, not a tool's native skill feature. An agent uses one beca
 | --- | --- |
 | [`port-feature/`](port-feature/SKILL.mkd) | Re-implementing one fork feature on the upstream-based port branch (merge plan Phase 2): verify upstream, port with tests, update the inventory |
 | [`shim-work/`](shim-work/SKILL.mkd) | Any change to `shim.cs` / `shimgen.cs` / `build.ps1` or to how shims are written: build, test with the shim matrix, keep upstream compatibility, commit binaries separately |
-| [`rewrite-commits/`](rewrite-commits/SKILL.mkd) | Rewriting a range of commits (WIP snapshots, one giant commit, ...) into small, single-concern, repo-style commits without changing the range's final tree (generic; copied unchanged from the seed) |
+| [`rewrite-commits/`](rewrite-commits/SKILL.mkd) | Rewriting a range of commits (WIP snapshots, one giant commit, ...) into small, single-concern, repo-style commits without changing the range's final tree (generic; seed text unchanged, line endings converted to CRLF) |

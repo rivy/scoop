@@ -39,7 +39,7 @@ git show up/master:lib/<file>.ps1
 git log --oneline -S'<identifier>' up/master -- <paths>
 ```
 
-In PowerShell 7, quote the pathspec separator (`'--'`); see [`../../os-gotchas.mkd`](../../os-gotchas.mkd).
+In PowerShell (5.1 and 7), quote the pathspec separator (`'--'`), and check that a "no match" isn't a failed command (`git grep` exits 1 for no match, 128 for an error); see [`../../os-gotchas.mkd`](../../os-gotchas.mkd).
 
 Outcomes:
 

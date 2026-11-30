@@ -14,9 +14,9 @@ Prefer thin wrappers over the project's own code and git rather than reimplement
 
 | Tool | Purpose | Side effects |
 | --- | --- | --- |
-| [`check-style.ps1`](check-style.ps1) | Check the repo's text-file rules (no BOM, CRLF, final newline, no trailing whitespace, no TAB indentation) on all, changed (`-Changed`), or given files; `-Fix` rewrites violations (not TABs). Exit 1 if violations remain. | none, or rewrites files with `-Fix` |
-| [`shim-matrix.ps1`](shim-matrix.ps1) | Behavior matrix for `shim.exe` / `shimgen.exe` in a scratch directory: path forms, pass-through, flags, `SHIM_*`, Sysnative, embedded config. Reports PASS / FAIL / KNOWN / FIXED? / SKIP; exit code = number of FAILs. | scratch directory under `%TEMP%` (removed unless `-Keep`) |
-| [`fork-divergence.ps1`](fork-divergence.ps1) | Fork vs. upstream numbers as Markdown: merge-base, commit counts, tips, trial-merge conflicts (`git merge-tree`), per-branch uniqueness for the fork remote. | none (`-Fetch` updates remote-tracking refs) |
+| [`check-style.ps1`](check-style.ps1) | Check the repo's text-file rules (valid UTF-8, no BOM, CRLF, final newline, no trailing whitespace, no TAB indentation) on all, changed (`-Changed`), or given files; `-Fix` rewrites violations (not TABs, and never a file that is not valid UTF-8). Exit 1 if violations remain or a path/git query fails. | none, or rewrites files with `-Fix` |
+| [`shim-matrix.ps1`](shim-matrix.ps1) | Behavior matrix for `shim.exe` / `shimgen.exe` in a scratch directory: path forms, pass-through, flags, `SHIM_*`, Sysnative, embedded config. Reports PASS / FAIL / KNOWN / FIXED? / SKIP; exit code = number of FAILs. | a new subdirectory of `%TEMP%` or `-WorkDir` (only that subdirectory is removed, unless `-Keep`) |
+| [`fork-divergence.ps1`](fork-divergence.ps1) | Fork vs. upstream numbers as Markdown: merge-base, commit counts, tips, trial-merge conflicts (`git merge-tree`), per-branch uniqueness for the fork remote. | none (`-Fetch` updates remote-tracking refs); stops with exit 1 if a git command fails |
 
 Typical use:
 
