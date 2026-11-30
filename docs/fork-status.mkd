@@ -76,7 +76,7 @@ A full per-branch table (2026-11-29, `.agents/tools/fork-divergence.ps1`) also s
 | 4 | Relative-path shims, `.bat`/`.cmd` hand-off shims, exit-code-correct CMD shims (`0c03c492`, `07d28802`, `2a63ad30`) | absolute paths; also writes `sh` shims | **Preserve** (as an option; see shim doc) |
 | 5 | App variants `[bucket/]name[@variant]` -> manifest `name@variant.json` (`897415c3`, `ea130bbf`, `4d1e7f77`, `183bf7ed`) | `name@version` means *version* | **Decision D2** (syntax collision) |
 | 6 | `scoop disable` + `scoop list` enabled/disabled display (`f16eaab9`, `f7213205`) | none (`hold` only blocks updates) | **Preserve**: port |
-| 7 | Long-path (`\\?\`) removal and normalization (`0c60d151`, `cd6da955`, `63ec34f7`) | no `\\?\` handling found in `lib/` | **Preserve**: port, with tests |
+| 7 | Long-path (`\\?\`) removal and normalization (`0c60d151`, `cd6da955`, `63ec34f7`) | no `\\?\` handling in `lib/`, `libexec/`, or `bin/`; `scoop checkup` only reports whether the Windows `LongPathsEnabled` setting is on | **Preserve**: port, with tests |
 | 8 | PATH handling: `split_pathlist`, shims-first ordering, manifest path order respected (`949b0be6`, `42d77e55`, `8d880c20`, `04857d90`) | `Add-Path`/`Remove-Path`/`Split-PathLikeEnvVar` in `lib/system.ps1` | Compare behavior; port only the ordering rules still missing |
 | 9 | `curl`-based downloader with progress display (`9a7130e0`, `8e933171`, `5da6e7f8`, `62f0a643`, `738dcdf1`, `75ab720c`) | .NET + optional `aria2` | Port as an optional downloader (config), or drop (**D3**) |
 | 10 | Vendored `7z` (19.00-ZS, x32), `curl` 8.2.1 (x32), MinGit 2.10.0 (origin zip), Newtonsoft.Json 8.0.1, PSScriptAnalyzer 1.3.0 | helpers installed as apps | **Decision D3** |
