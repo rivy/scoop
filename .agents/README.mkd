@@ -1,0 +1,45 @@
+<!-- spell-checker:ignore () opencode Codex Gemini Cursor frontmatter shimgen -->
+
+# `.agents/`
+
+Single home for agent-facing material so the repo root stays minimal. The root [`../AGENTS.md`](../AGENTS.md) is the short entry point; everything else lives here. Human-facing project documentation (fork status, merge plan, shim strategy) lives in [`../docs/`](../docs/index.mkd); files here link to it rather than repeating it.
+
+Scaffold origin: the author's `AI-seed-repo` (`.agents/` seed). Generic files (`os-gotchas.mkd`, `skills/rewrite-commits/`) are kept close to the seed so seed updates are easy to diff in.
+
+## Contents
+
+| Path | Purpose |
+| --- | --- |
+| [`project-guide.mkd`](project-guide.mkd) | Project summary, setup, dev workflows, coding conventions, known gotchas |
+| [`project-structure.mkd`](project-structure.mkd) | Directory map and key module/function map |
+| [`spec-commits.mkd`](spec-commits.mkd) | Commit message guidance (this repo's `type ~ summary` style) |
+| [`os-gotchas.mkd`](os-gotchas.mkd) | Cross-platform / OS-specific pitfalls that aren't project-specific |
+| [`commands/`](commands/) | Reusable prompts |
+| [`skills/`](skills/) | Reusable task recipes (one folder each) |
+| [`tools/`](tools/) | Helper scripts agents (and the developer) can run |
+
+Treat `project-guide.mkd`, `project-structure.mkd`, `spec-commits.mkd`, and `os-gotchas.mkd` as the source of truth for agent work. Add new material here, not as new root-level files.
+
+## How this works across agents
+
+There is **one** instruction surface: the root `AGENTS.md`, which tells the agent to read the files in this directory. Nothing here relies on a tool-specific loader, and there is intentionally **no `.claude/`, `.opencode/`, `.cursor/`, or `.github/` agent config**. Those would fragment the guidance and clutter the tree.
+
+| Agent | How it picks this up |
+| --- | --- |
+| Codex CLI | Reads root `AGENTS.md` automatically, then follows its pointers here. |
+| opencode | Reads root `AGENTS.md` automatically, then follows its pointers here. |
+| Claude Code | Reads [`../CLAUDE.md`](../CLAUDE.md) (a one-line `@AGENTS.md` bridge), then follows the same pointers. |
+| Cursor | Reads root `AGENTS.md` directly. |
+| Gemini CLI | Add a `GEMINI.md` bridge (`@AGENTS.md` equivalent) only if that agent is used. |
+
+Because `commands/`, `skills/`, and `tools/` are plain files rather than a tool's native skill/command feature, an agent uses them by **reading** them when `AGENTS.md` says to, not through auto-discovery. Keep each one self-describing so that works.
+
+## Adding material
+
+- New guidance: extend `project-guide.mkd` / `project-structure.mkd` / `spec-commits.mkd` / `os-gotchas.mkd`.
+- New command: `commands/<name>.mkd`.
+- New skill: `skills/<name>/SKILL.mkd` (+ any helper files).
+- New tool: `tools/<name>.ps1` (or `commands/<name>.mkd` for a prompt-only tool). PowerShell tools are scanned by `test/00-Project.Tests.ps1`: they must parse, and with `$env:TEST_ALL=$true` they must pass the vendored PSScriptAnalyzer 1.3.0 (call git as `& 'git' @(...)` to avoid positional-parameter findings).
+- Then add a one-line pointer in `../AGENTS.md` or the relevant subdirectory README if an agent needs to know it exists.
+- Markdown files use the `.mkd` extension; only `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, and `README.md` stay `.md` (tools require those exact names).
+- Every file: UTF-8 without BOM, CRLF, final newline, no trailing whitespace, spaces-only indentation. Run `tools/check-style.ps1 -Changed -Fix` before finishing.

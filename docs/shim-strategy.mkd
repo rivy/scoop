@@ -1,0 +1,202 @@
+<!DOCTYPE markdown><meta charset="utf-8" content="text/markdown" lang="en">
+
+# Shim Strategy
+
+How this fork shims commands, why, how it differs from upstream Scoop, and how to keep it through the merge. The fork's `shim.exe` and `shimgen.exe` are **required to survive the merge**; see [Preservation plan](#preservation-plan).
+
+See also: [fork status](fork-status.mkd) &middot; [merge plan](merge-plan.mkd)
+
+Sources: `supporting/shimexe/{shim.cs,shimgen.cs,build.ps1,*.csproj}`, `lib/core.ps1` (`shim`, `shim_scoop_cmd_code*`, `env`), `bin/scoop.ps1`, and the unmerged branch `wan/xrf.repro`.
+
+## Goals
+
+1. **One generic native shim** (`shim.exe`) for executable targets, configured by data rather than one compiled binary per target.
+2. **Faithful pass-through**: the target gets the caller's command line text as typed, not re-split and re-quoted. Exit codes pass through. Console signals (Ctrl-C, Ctrl-Break, close) belong to the target.
+3. **Target awareness ("enhanced shim")**: the target can learn how it was invoked (`SHIM_TARGET`, `SHIM_ARG0`, `SHIM_ARGS`). This matters for script runners and wrappers (for example, a `deno` script behind a shim).
+4. **Relocatable shims**: shim configs store paths relative to the shims directory, so a Scoop tree can be moved or copied.
+5. **Chocolatey-style controls**: `--shimgen-*` runtime flags, and a `shimgen` tool that writes shims with either a sidecar config or a config embedded in the `.exe`.
+6. **Zero-dependency, reproducible builds**: C# 5 only, compiled with the `csc.exe` included in .NET Framework (no SDK). The PE timestamp comes from the source hash (`wan/xrf.repro`).
+7. **Safe self-update from CMD**: `scoop.cmd` can be rewritten while it runs, and `scoop` can change the *calling* CMD session's environment.
+
+## Shim files written by `shim()` (fork `lib/core.ps1`)
+
+For each manifest `bin` entry, `shim()` writes into `<scoop>\shims` (or the global shims directory):
+
+| Target type | Files created | Notes |
+| --- | --- | --- |
+| any | `name.ps1` | `$path = join-path "<this dir>" "<relative path>"`; forwards `$input` when piped; optional fixed args first |
+| `*.exe` | `name.exe` (copy of `supporting\shimexe\shim.exe`) + `name.shim` | `path = <relative path>`, optional `args = ...` (unquoted) |
+| `*.bat`, `*.cmd` | `name.cmd` | `@"%~dp0.\<relative path>" <args> %*`: control is handed off, not `call`ed, so the shim may be rewritten while it runs and the target's exit code is the shim's |
+| `*.ps1` | `name.cmd` | `@powershell -noprofile -ex unrestricted "& '%~dp0.\<rel>' <args> %* ; exit $lastexitcode"` (exit-code correct) |
+| `scoop.ps1` itself | `scoop.cmd` (special) | update-safe proxy + environment pipe; see [below](#scoopcmd-update-safety-and-the-cmd-environment-pipe) |
+
+Every path is relative to the shims directory (`resolve-path -relative`), which keeps the tree relocatable.
+
+## `shim.exe` behavior (`shim.cs`)
+
+### Configuration
+
+1. If the executable contains an `RT_RCDATA` resource named `SHIM_CONFIG` (written by `shimgen --embed`), that is the config.
+2. Otherwise read the sidecar `<exe-basename>.shim` next to the executable. If it's missing, print `Couldn't find <name>.shim in <dir>` and exit 1.
+3. Format: one `key = value` per line; keys are case-insensitive; values are trimmed.
+   * `path`: target; resolved with `Path.Combine(<shim dir>, path)`, so relative and absolute paths both work.
+   * `args`: fixed arguments placed before the caller's arguments.
+
+### Command line construction
+
+* The process command line (`Environment.CommandLine`) is tokenized with a regex that respects double-quoted spans (unbalanced quotes allowed at end of line). Token 0 is `argv0`.
+* The pass-through text is the **raw remainder** of the original command line, starting at token 1. Recognized `--shimgen-*` tokens are cut out of that text by position (working backwards so the offsets stay valid). Nothing else is re-quoted.
+* The final command is `"<target>" [<args>] [<pass-through>]`.
+
+### Process handling
+
+* `CreateProcess` with inherited handles, inherited environment, and inherited working directory (unless `--shimgen-usetargetworkingdirectory`).
+* Waits for the target by default and returns its exit code. If `CreateProcess` fails, returns the Win32 error code.
+* A console control handler returns "handled" for Ctrl-C, Ctrl-Break, close, logoff, and shutdown. The shim stays alive while the target decides how to react. The handler is removed after the target exits.
+
+### Enhanced-shim environment (`SHIM_*`)
+
+| Variable | Meaning |
+| --- | --- |
+| `SHIM_TARGET` | full path of the target the shim launched |
+| `SHIM_ARG0` | `argv0` as the caller typed it (the shim's name/path) |
+| `SHIM_ARGS` | the caller's pass-through argument text (unset if empty) |
+| `SHIM_EXEC`, `SHIM_PIPE` | reserved; preserved; set by CMD wrappers, not by `shim.exe` |
+
+Rules, as implemented:
+
+* If `SHIM_TARGET` is **unset**, or equals this shim's `argv0` ("is me"), or equals this shim's target ("is mine"), the shim resets the `SHIM_*` set and writes fresh values. When "is me", `SHIM_ARG0`/`SHIM_ARGS` from the environment are kept and `SHIM_ARGS` becomes the pass-through text. This lets a wrapper re-invoke the shim on the user's behalf.
+* Otherwise (`SHIM_TARGET` set to something else), the existing `SHIM_*` values are **left alone**. That is intentional: a wrapper script can set up `SHIM_*` for a secondary target (for example, a script run by an interpreter), and an intermediate shim won't overwrite it.
+
+### `--shimgen-*` flags (Chocolatey-compatible names)
+
+These are consumed by the shim and never reach the target:
+
+| Flag | Effect |
+| --- | --- |
+| `--shimgen-help` | print shim help, exit 0 |
+| `--shimgen-log` | print target command, working directory, and wait mode, then run |
+| `--shimgen-noop` | print the same information, do not run |
+| `--shimgen-gui` | do not wait (GUI-style) |
+| `--shimgen-exit` | do not wait |
+| `--shimgen-waitforexit` | always wait (overrides the two above) |
+| `--shimgen-usetargetworkingdirectory` | run in the target's own directory |
+
+Flags are matched case-insensitively and must appear as standalone tokens. A target that legitimately needs a literal `--shimgen-*` argument cannot receive it through the shim.
+
+## `shimgen.exe` (`shimgen.cs`)
+
+```text
+shimgen --output <name.exe> --path <target> [--args "<extra args>"] [--embed] [--template <shim.exe>]
+```
+
+* The `shim.exe` template is **embedded in `shimgen.exe`** as a managed resource named `shim.exe` (`csc /resource:shim.exe`), so no separate template file is needed. `--template` overrides it; a sibling `shim.exe` is the development fallback.
+* It writes the template to `--output` and then either:
+  * writes the sidecar `<name>.shim` (default; the same format `lib/core.ps1` writes), or
+  * `--embed`: writes the config into the output's `SHIM_CONFIG` `RT_RCDATA` resource (`BeginUpdateResource`/`UpdateResource`/`EndUpdateResource`). The result is a **single-file shim**.
+* Re-running against an existing `--output` replaces the binary and rewrites the config (the "modify" use case).
+* Status: `lib/core.ps1` doesn't call `shimgen` yet; Scoop still copies `shim.exe` and writes `.shim` itself. `shimgen` is a standalone tool for now.
+* Note: `--embed` changes the PE, so any Authenticode signature on the template becomes invalid.
+
+## Build
+
+* `supporting/shimexe/build.ps1` uses the newest `C:\Windows\Microsoft.NET\Framework\v*\csc.exe` (C# 5) and builds `shim.exe` first, then `shimgen.exe` with `/resource:shim.exe`, so `shimgen` always embeds the current shim.
+* `shim.csproj` / `shimgen.csproj` (`net48`, `LangVersion 5`) are for editor IntelliSense only. Build output under `obj/` and `bin/` is git-ignored.
+* Output is AnyCPU: the COFF machine field is `0x014C` (i386), but the shim **runs as a 64-bit process** on 64-bit Windows (verified: target `cmd.exe` reports `PROCESSOR_ARCHITECTURE=AMD64`).
+
+### Reproducible builds
+
+On `wan/xrf.repro` (commits `7824c84c`, `b2d7834f`; **not merged into `HEAD`**), `build.ps1` replaces the PE/COFF `TimeDateStamp` with the SHA-256 of `shim.cs`, folded to 32 bits with XOR. The header is validated first (`MZ`, `PE\0\0`).
+
+Still open:
+
+* The `xrf.repro` script builds only `shim.exe`. `HEAD`'s script also builds `shimgen.exe`. Because `shimgen.exe` embeds `shim.exe`, its stamp should hash **`shimgen.cs` and the built `shim.exe` together**.
+* The .NET Framework `csc` has no `/deterministic` switch, and other per-build values (for example, the module version ID) may still vary. Check by building twice and comparing SHA-256 hashes before calling the output bit-for-bit reproducible.
+* Publish `checksum.sha256` / `checksum.sha512` next to the binaries (upstream does this in `supporting/shims/*`).
+
+## `scoop.cmd` update safety and the CMD environment pipe
+
+Problem 1: CMD reads a running batch file **by byte offset**. If `scoop update` rewrites `scoop.cmd` while `scoop.cmd` is running, CMD resumes at a stale offset in the new file.
+
+Fork solution (`shim_scoop_cmd_code`):
+
+* Each new `scoop.cmd` starts with the marker `@::*(scoop:#update-enabled)`.
+* If the existing `scoop.cmd` lacks the marker (an older, "update-naive" shim), the new file begins with `@goto :__START__`, then `@` padding sized so the old shim's resume offset lands on `@goto :EOF`, then `:__START__`. If the new prefix is longer than the old file, it warns and asks the user to re-run `scoop update`.
+* The body writes a temporary **proxy** batch file (`%TEMP%\scoop.oosource.<rand>.bat`) and **hands off** to it without `call`. Nothing returns to `scoop.cmd`, so it can be rewritten safely. The proxy deletes itself afterwards and preserves the exit code.
+
+Problem 2: a child `powershell` process can't change the environment of the CMD process that started it (for example, adding the shims directory to the current `PATH`).
+
+Fork solution (environment pipe):
+
+* `scoop.cmd` creates a temporary `%TEMP%\scoop.pipe.<rand>.bat` and calls `scoop.ps1 -__CMDenvpipe <pipe> ...`.
+* `bin/scoop.ps1` exports it as `$env:SCOOP__CMDenvpipe`. `lib/core.ps1`'s `env` function appends a `set NAME=value` line (CMD-escaped) to the pipe for every *process*-scope change.
+* After PowerShell exits, the proxy runs `endlocal`, `call`s the pipe file in the caller's context, deletes it, and exits with the saved exit code.
+
+## Comparison with upstream (`up/master`, v0.6.0)
+
+| Aspect | This fork | Upstream |
+| --- | --- | --- |
+| Shim binary | own `shim.exe` (C# 5, enhanced) | prebuilt `kiennq` (default), `scoopcs`, `71`; selected via `scoop config shim` / `get_shim_path` |
+| `.shim` `path` | relative to shims dir, **unquoted** | absolute, **double-quoted** (`path = "C:\...\x.exe"`) |
+| Target info for the target | `SHIM_TARGET`/`SHIM_ARG0`/`SHIM_ARGS` | none |
+| Runtime flags | `--shimgen-*` | none |
+| Single-file shim | `shimgen --embed` | none |
+| GUI targets | `--shimgen-gui` at run time | shim's PE subsystem patched to GUI at shim creation (`Set-PESubsystem`) |
+| x86 shim on x64 OS | n/a | rewrites `System32` -> `Sysnative`, `SysWOW64` -> `System32` when the shim's PE machine is i386 |
+| `.ps1` CMD shim | `powershell ... ; exit $lastexitcode` | `pwsh` if found, else `powershell`, `-file` |
+| `sh` shims (Git Bash/WSL) | none | yes, for most target types |
+| `scoop.cmd` | update-safe proxy + environment pipe | ordinary `.ps1` CMD shim |
+| Overwrite warnings | none | `warn_on_overwrite` |
+| Shim management CLI | none | `scoop shim add/rm/list/info/alter` |
+| Target lookup | n/a | `Get-ShimTarget` reads the `path = ` line, strips quotes, `Convert-Path` |
+
+## Compatibility findings (tested 2026-11-17)
+
+Tests used the committed `supporting/shimexe/shim.exe` in a scratch directory.
+
+1. **Quoted paths crash the fork shim.** With upstream's format `path = "C:\WINDOWS\System32\cmd.exe"`:
+
+   ```text
+   Unhandled Exception: System.ArgumentException: Illegal characters in path.
+      at System.IO.Path.CheckInvalidPathChars(String path, Boolean checkAdditional)
+   ```
+
+   The unquoted fork format works (exit code passed through correctly). **Fix:** strip one pair of surrounding double quotes from `path` in `ParseConfig`/`Main` before `Path.Combine`.
+
+2. **Upstream's Sysnative rewrite breaks the fork shim.** Upstream's `Get-PEMachine` reports i386 (`0x014C`) for the AnyCPU shim and rewrites `System32` paths to `Sysnative`. The shim actually runs 64-bit, where `Sysnative` doesn't exist: a shim whose `path` points into `Sysnative` failed with exit code 2 (file not found). This affects any `System32` target (for example, the fork's own `robocopy` shim). **Fix (choose one):** skip the rewrite when the selected shim is the fork shim (or check the CLR header's 32-bit-required flag instead of the COFF machine), and/or have `shim.cs` map `Sysnative` back to `System32` when running as a 64-bit process.
+
+3. **Relative paths confuse upstream's `Get-ShimTarget`.** It runs `Convert-Path` on the raw `path` value, which resolves relative paths against the *current* directory, not the shims directory. That affects `scoop which`, `scoop shim info`, and overwrite detection. **Fix:** resolve relative values against the `.shim` file's directory in `Get-ShimTarget` (one-line change), or write absolute paths when relocatability isn't needed (**decision D4** in the [merge plan](merge-plan.mkd#decisions-needed)).
+
+4. **Stale `SHIM_TARGET` from an ancestor.** In the test, the calling `pwsh` had itself been started through a fork shim, so `SHIM_TARGET` (pointing at `pwsh.exe`) and `SHIM_ARGS` were already set. Because they matched neither "me" nor "mine", the new shim kept them, and its target (`cmd.exe`) saw `pwsh`'s values. This follows the documented pass-through rule, but it means **any process started under a shimmed program inherits stale `SHIM_*` values**. Consider having a wrapper opt in to pass-through with an explicit marker (for example, setting `SHIM_EXEC` or a dedicated `SHIM_PASSTHRU`), and resetting otherwise.
+
+5. **Code to review in `shim.cs`** (around lines 233-252):
+   * `if (shimTargetIsMine || key == "SHIM_EXEC") continue;` and the next line repeat `shimTargetIsMine ||`. When "is mine", every `SHIM_*` is kept, which may be intended but reads like a copy/paste slip.
+   * The comment says `SHIM_ARGS` passes through when "is mine", but `SHIM_ARGS` is then overwritten with the current pass-through text.
+   * `GetWords` has a ToDO to adopt more robust word splitting.
+
+6. **A `.shim` without a `path` line crashes the shim** (found 2026-11-29 by `.agents/tools/shim-matrix.ps1`). An empty config, or one with only `args = ...`, reaches `Path.Combine(dir, null)` and dies with an unhandled exception (exit code `-532462766`) instead of a clear message. **Fix:** after parsing, if `path` is missing or empty, print `<name>.shim: missing 'path'` to stderr and return 1. (A truly *missing* `.shim` is handled correctly: message, exit 1.)
+
+Re-check all findings with `.agents/tools/shim-matrix.ps1`. It reports documented, still-open issues as `KNOWN`, and `FIXED?` once one starts behaving as desired.
+
+## Preservation plan
+
+Planned steps for the port branch. Ordering and acceptance tests are also in the [merge plan](merge-plan.mkd).
+
+1. **Location:** move sources and binaries into upstream's layout as a new shim flavor:
+
+   ```text
+   supporting/shims/rivy/
+     shim.cs  shimgen.cs  shim.csproj  shimgen.csproj  build.ps1
+     shim.exe  shimgen.exe  checksum.sha256  checksum.sha512  version.txt
+   ```
+
+   (`rivy` follows upstream's convention of naming flavors after their author, as with `kiennq` and `71`; any name works.)
+
+2. **Selection:** add `'rivy'` to the `get_shim_path` switch in `lib/core.ps1`, so the shim is chosen with `scoop config shim rivy`. Decide whether it is the fork's default (**D4**).
+3. **Format compatibility:** apply finding 1 (accept quoted `path`) so the fork shim reads any upstream-written `.shim`, and existing user shims keep working when switching flavors.
+4. **Sysnative:** apply finding 2.
+5. **Relative paths:** if relocatable shims are kept (D4), make `shim()` write relative paths only for the `rivy` flavor and fix `Get-ShimTarget` (finding 3).
+6. **CMD shims:** carry the hand-off `.bat`/`.cmd` shim, the exit-code-correct `.ps1` CMD shim, and the update-safe `scoop.cmd` + environment pipe into upstream's `shim()` / `bin/scoop.ps1`. Keep upstream's `sh` shims and `warn_on_overwrite`.
+7. **Reproducible build:** merge `wan/xrf.repro` into the new `build.ps1` and extend it to `shimgen.exe` (see [Reproducible builds](#reproducible-builds)). Publish checksums.
+8. **`shimgen` integration (optional, later):** a config such as `shim_embed = true` could make `shim()` call `shimgen --embed`. `Get-ShimTarget` would then need to read the embedded resource; `shimgen` could gain a `--show` option for that.
+9. **Tests (Pester):** quoted and unquoted `path`; relative and absolute `path`; `args` ordering; pass-through text kept verbatim (spaces, quotes, trailing backslashes); `--shimgen-*` stripped; exit-code propagation; `SHIM_*` rules (unset, "me", "mine", foreign); embedded config overrides the sidecar; `System32` target from the 64-bit shim; `scoop.cmd` rewrite while running; environment pipe updates the caller's `PATH`.

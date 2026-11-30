@@ -1,0 +1,19 @@
+---
+name: pre-commit-check
+description: Run this repo's gates on the pending change (style, syntax/tests, lint, shim matrix when relevant) and propose a commit message in the repo's `type ~ summary` style. Does not commit unless asked.
+---
+
+<!-- spell-checker:ignore () shimexe -->
+
+# Pre-commit check
+
+Check the pending (uncommitted) change and report whether it is ready to commit.
+
+1. **Scope.** List what changed: `git status --short` and `git diff --stat HEAD`. Note untracked files. If `HEAD` is detached, say so; a branch will be needed before committing.
+2. **Style.** Run `.agents\tools\check-style.ps1 -Changed`. If it reports CRLF/BOM/trailing-whitespace problems, run it again with `-Fix` and say which files were rewritten. TAB indentation must be fixed by hand.
+3. **Tests.** In Windows PowerShell 5.1, run `dbin\test.cmd` (or `dbin\test+summarize.cmd`). Compare failures with the known noise in [`../project-guide.mkd`](../project-guide.mkd#gotchas); if unsure, run the same tests on a clean checkout of `HEAD` (for example a temporary `git worktree`) and report only *new* failures.
+4. **Lint.** For each changed `.ps1`: `dbin\critique.cmd <file>`. Report findings with line numbers.
+5. **Shims.** If anything under `supporting/shimexe/` changed: confirm both binaries were rebuilt (`supporting\shimexe\build.ps1`), run `.agents\tools\shim-matrix.ps1`, and flag any `FAIL` (regression) or `FIXED?` (docs need updating).
+6. **Docs.** If the change ports, drops, or alters a fork feature, check that the inventory in [`../../docs/fork-status.mkd`](../../docs/fork-status.mkd#feature-inventory) still matches.
+7. **Message.** Draft a commit message following [`../spec-commits.mkd`](../spec-commits.mkd): header `type ~ (scope) summary`; a body only if needed (`-` bullets, then `# [why]`). No AI attribution. If the change mixes concerns, propose how to split it.
+8. **Report.** A short pass/fail list for steps 2-6, the proposed message, and anything the user must decide. Do not commit, create branches, or push unless the user asked for it.

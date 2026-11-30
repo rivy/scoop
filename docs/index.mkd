@@ -1,0 +1,17 @@
+<!DOCTYPE markdown><meta charset="utf-8" content="text/markdown" lang="en">
+
+# Fork Documentation
+
+Notes for this fork of Scoop (`rivy/scoop`, remote `wan`) and its relationship to upstream (`ScoopInstaller/Scoop`, remote `up`).
+
+| Document | Contents |
+| --- | --- |
+| [Project summary](project-summary.mkd) | **start here**: what the project is, repository orientation, conventions, current work, future plans, and notes for agentic work |
+| [Fork status](fork-status.mkd) | remotes, branches, divergence from upstream, how upstream changed, and the inventory of fork features vs. upstream equivalents |
+| [Merge plan](merge-plan.mkd) | strategy (re-port onto upstream, then join histories), open decisions, phases, validation, and risks |
+| [Shim strategy](shim-strategy.mkd) | design of the fork's `shim.exe` / `shimgen.exe` and CMD shims, comparison with upstream, tested compatibility findings, and the preservation plan |
+| [TODO review](todo-review.mkd) | review of [`TODO.mkd`](../TODO.mkd) (download-cache backfill): corrections, gaps, and a simpler implementation route |
+
+Agent-facing instructions (for AI coding agents) live in [`../AGENTS.md`](../AGENTS.md) and [`../.agents/`](../.agents/README.mkd); they link here for background rather than repeating it.
+
+Conventions: human-facing docs are Markdown. New files use the `.mkd` suffix; existing files keep theirs (for example `README.md`, `TODO.mkd`).

@@ -1,0 +1,27 @@
+<!-- markdownlint-disable fenced-code-language -->
+<!-- spell-checker:ignore () JSONSchema pwsh shimgen -->
+
+# Tools
+
+Helper scripts for agents (and the developer). Each script documents its inputs, outputs, exit code, and required permissions in its comment-based help (`Get-Help .agents\tools\<name>.ps1 -Full`).
+
+```
+tools/
+  <tool-name>.ps1     # PowerShell; runs under Windows PowerShell 5.1 and PowerShell 7+
+```
+
+Prefer thin wrappers over the project's own code and git rather than reimplementing logic. Tools here are scanned by `test/00-Project.Tests.ps1` like any other file: they must parse, follow the text-file style rules, and (with `$env:TEST_ALL=$true`) pass the vendored PSScriptAnalyzer 1.3.0. Call git as `& 'git' @(...)` to avoid its positional-parameter findings. List new tools in the index below.
+
+| Tool | Purpose | Side effects |
+| --- | --- | --- |
+| [`check-style.ps1`](check-style.ps1) | Check the repo's text-file rules (no BOM, CRLF, final newline, no trailing whitespace, no TAB indentation) on all, changed (`-Changed`), or given files; `-Fix` rewrites violations (not TABs). Exit 1 if violations remain. | none, or rewrites files with `-Fix` |
+| [`shim-matrix.ps1`](shim-matrix.ps1) | Behavior matrix for `shim.exe` / `shimgen.exe` in a scratch directory: path forms, pass-through, flags, `SHIM_*`, Sysnative, embedded config. Reports PASS / FAIL / KNOWN / FIXED? / SKIP; exit code = number of FAILs. | scratch directory under `%TEMP%` (removed unless `-Keep`) |
+| [`fork-divergence.ps1`](fork-divergence.ps1) | Fork vs. upstream numbers as Markdown: merge-base, commit counts, tips, trial-merge conflicts (`git merge-tree`), per-branch uniqueness for the fork remote. | none (`-Fetch` updates remote-tracking refs) |
+
+Typical use:
+
+```
+.agents\tools\check-style.ps1 -Changed -Fix
+.agents\tools\shim-matrix.ps1
+.agents\tools\fork-divergence.ps1 -ListConflicts
+```

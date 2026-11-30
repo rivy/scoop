@@ -1,0 +1,126 @@
+<!DOCTYPE markdown><meta charset="utf-8" content="text/markdown" lang="en">
+
+# Merge Plan: bring `up` into `wan`, keeping the fork's features
+
+See also: [fork status](fork-status.mkd) (inventory and evidence) &middot; [shim strategy](shim-strategy.mkd) &middot; [TODO review](todo-review.mkd)
+
+## Goal and constraints
+
+* Get onto current upstream Scoop (`up/master` v0.6.0, or `up/develop`) so future upstream changes can be merged routinely.
+* Keep the fork's extra functionality ([inventory](fork-status.mkd#feature-inventory), items marked **Preserve**). Hard requirement: the fork's **`shim.exe` and `shimgen.exe`** and the shim strategy around them.
+* Drop fork code that upstream has since implemented in its own way (items marked **Drop**), unless the fork's behavior is better and is ported deliberately.
+* Keep the existing branches (`tr-wip.x`, `tr-wip`, `tr-v2`) usable; nothing is rewritten or force-pushed.
+
+## Why not a direct `git merge up/master`
+
+* The histories diverged on 2015-09-01. Since then there are 258 fork commits and 9,071 upstream commits.
+* A trial merge (`git merge-tree --write-tree HEAD up/master`) conflicts in **54 files**: every `lib/*.ps1`, every fork-touched `libexec/*.ps1`, `bin/*`, tests, and the shim sources.
+* Upstream restructured rather than edited: logic moved into new files (`download.ps1`, `system.ps1`, `json.ps1`, ...), the baseline moved to PowerShell 5, and the in-repo bucket was removed. Conflict hunks therefore don't line up with features, and resolving them file by file would mean re-reading both versions of almost all the code anyway.
+* Rebasing 258 commits has the same problem, 258 times.
+
+## Recommended strategy: re-port onto upstream, then join the histories
+
+1. Start a new branch from upstream.
+2. Re-implement each **Preserve** feature on top of upstream's current code as a focused commit (or short series), with tests, guided by the fork commits listed in the inventory. Cherry-pick only where a change still applies cleanly (the shim sources are the main candidates).
+3. When the port is complete, record a merge of the old fork tip with `-s ours`. This joins the histories without changing the ported tree. Afterwards the merge-base with `up` is current, so later `git merge up/master` runs stay small, and `git log` / `git blame` still reach the original fork commits.
+4. Then make the port branch the fork's main line.
+
+## Decisions needed
+
+| ID | Question | Options | Recommendation |
+| --- | --- | --- | --- |
+| D1 | PowerShell baseline | (a) accept upstream's PS 5.1+ for the merged line, and keep `tr-v2`/`tr-wip.x` frozen as the PS 2 line; (b) keep PS 2 compatibility on top of upstream | **(a)**. Upstream code uses PS 5 constructs throughout (for example `[System.IO.MemoryStream]::new`); (b) would mean maintaining a permanent rewrite of upstream. |
+| D2 | App variant syntax (fork `name@variant` vs upstream `name@version`) | (a) new separator for variants (for example `name+variant` or `name:variant`; manifest `name+variant.json`); (b) treat `@x` as a variant if `name@x.json` exists, else as a version; (c) drop variants | **(a)**: no ambiguity. (b) is an option for backward compatibility with existing `rivy/bucket` manifests, but it is ambiguous whenever a variant name looks like a version. Check how `rivy/bucket` names its variant manifests first. |
+| D3 | Vendored tools (`7z`, `curl`, MinGit, Newtonsoft, PSScriptAnalyzer) and the `curl` downloader | (a) drop vendoring and use upstream helpers (`7zip`, `git`, `aria2` apps); (b) keep vendored `7z`/`curl` as a bootstrap fallback only; (c) keep everything | **(b)**: keep the zero-prerequisite bootstrap the fork was built for, with upstream helpers preferred whenever they are installed. Drop vendored Newtonsoft (PS 5 has JSON) and the PSScriptAnalyzer copy (CI installs it). |
+| D4 | Shim flavor default and path style | (a) `rivy` shim is the fork's default with relative paths; (b) `rivy` shim default with upstream's absolute paths; (c) upstream default (`kiennq`) with `rivy` opt-in | **(a)** for the fork, with the compatibility fixes in the [shim strategy](shim-strategy.mkd#compatibility-findings-tested-2026-11-17) so switching flavors in either direction keeps working. |
+| D5 | Upstream base | `up/master` (release v0.6.0) or `up/develop` (+35 commits) | **`up/master`** for the port; merge `up/develop` or the next release once the port is stable. |
+| D6 | Branch names | for example `port/up-0.6` (working), `tr-v3` (release) | Your call; names below are placeholders. |
+
+## Phases
+
+### Phase 0: Preparation (no history changes)
+
+1. `git fetch --all --prune`, then re-check the numbers in [fork status](fork-status.mkd).
+2. Tag the current fork tip so it is easy to refer to (tags are local until pushed):
+
+   ```shell
+   git tag fork/pre-port 81699462
+   ```
+
+3. Bring the reproducible-build work into the shim line: create a branch from `wan/tr-wip.x` and merge `wan/xrf.repro` there. Resolve `build.ps1` so it builds `shim.exe` and `shimgen.exe` and stamps both (see [shim strategy](shim-strategy.mkd#reproducible-builds)).
+4. Record answers to D1-D6.
+5. Collect the `rivy/bucket` URL (needed for D2 and the [TODO](todo-review.mkd)).
+
+### Phase 1: Port branch
+
+```shell
+git switch -c port/up-0.6 up/master
+```
+
+Turn on upstream's CI (GitHub Actions) for the fork repository so every port commit is tested against upstream's suite.
+
+### Phase 2: Port features (one topic per commit or PR, each with tests)
+
+Ordered by low coupling and high value first:
+
+| Step | Feature (inventory #) | Notes |
+| --- | --- | --- |
+| 2.1 | **Shim flavor** (#2, #27) | Add `supporting/shims/rivy/`, the `get_shim_path` entry, the quoted-path fix, the Sysnative fix, and shim Pester tests. Self-contained, so it goes first. See the [shim preservation plan](shim-strategy.mkd#preservation-plan). |
+| 2.2 | Shim writer behaviors (#4) | In `shim()`: relative paths for the `rivy` flavor (D4), `.bat`/`.cmd` hand-off, exit-code-correct `.ps1` CMD shim, `Get-ShimTarget` relative-path fix. Keep upstream `sh` shims and `warn_on_overwrite`. |
+| 2.3 | `scoop.cmd` update safety + CMD environment pipe (#3) | `bin/scoop.ps1` `-__CMDenvpipe` parameter; hook the pipe into upstream's environment setters (`Set-EnvVar` / `Add-Path` path) instead of the old `env`; test by updating while running. |
+| 2.4 | Long-path removal (#7) | Port `\\?\` handling into upstream's uninstall/cleanup removal paths; test with deep trees. |
+| 2.5 | `scoop disable` + `scoop list` status (#6) | New `libexec/scoop-disable.ps1` (and an `enable` counterpart if desired), rewritten against upstream helpers; make sure it composes with `hold`. |
+| 2.6 | PATH ordering rules (#8) | Compare fork `ensure_in_path` semantics (shims first, manifest order) with `Add-Path`; port only real differences, with tests. |
+| 2.7 | Vendored bootstrap tools + `curl` downloader (#9, #10) | Per D3. Wire in as a fallback in `Test-HelperInstalled` / `Get-HelperPath`, and as an optional downloader next to `aria2`. |
+| 2.8 | App variants (#5) | Per D2. Touches `parse_app`, manifest lookup, depends, list/export/search. |
+| 2.9 | Install/bootstrap retargeting (#11) | Fork origin and branch, CDN URLs, `--insecure`, origin tests; update the README install commands and badge. |
+| 2.10 | Update robustness (#12), multi-arg gaps (#26), messaging (#13) | Port only what tests show is still missing upstream. |
+| 2.11 | Dev tooling and style tests (#14) | Keep the fork's useful style tests (CRLF, no BOM, no trailing whitespace) if they don't conflict with upstream's `.editorconfig`/linting; retire AppVeyor and `dbin/*.cmd` unless still wanted. |
+| 2.12 | Cache backfill tool | Per the [TODO review](todo-review.mkd); depends on the upstream cache naming being in place. |
+
+For every **Drop** item, add a short note to the port's notes or commit messages saying which upstream feature replaces it, so nothing disappears silently. Item #19 (multi-line installer scripts) needs a parity check before it is dropped.
+
+### Phase 3: Join the histories
+
+On the completed port branch:
+
+```shell
+git merge -s ours --no-ff fork/pre-port -m "merge ~ join fork history (features re-ported onto upstream v0.6.0)"
+```
+
+Note: `-s ours` keeps the port branch's tree **exactly**; nothing from `fork/pre-port` is applied by this merge. It must therefore come only after every **Preserve** item is ported. If the reproducible-build branch from Phase 0 lives outside `fork/pre-port`, include it as an extra parent or merge it the same way.
+
+### Phase 4: Validate
+
+* Upstream suite: `test/bin/test.ps1` (Pester 5) passes in CI.
+* Ported fork tests pass (shim, environment pipe, long paths, disable, variants, origin).
+* Manual smoke tests on a clean Windows user profile (CMD and PowerShell 5.1, plus `pwsh` 7):
+  1. fresh install from the fork's install URL;
+  2. `scoop install` of a CLI app and a GUI app; check `where`, run with arguments that contain quotes and spaces, confirm exit codes;
+  3. `scoop update` run from `scoop.cmd` in CMD (in-place rewrite), and the calling CMD sees the `PATH` changes;
+  4. `scoop config shim kiennq` then `rivy` and back: existing shims keep working;
+  5. `scoop disable` / `scoop list`; variant install per D2;
+  6. uninstall of an app with a very deep directory tree.
+
+### Phase 5: Cut over
+
+* Create the release branch (D6, for example `tr-v3`) from the validated port, and push it to `wan` (and mirror to `gl`).
+* Update the README badge and install URLs (they currently point at `tr-wip`).
+* Keep `tr-wip.x`, `tr-wip`, and `tr-v2` as frozen legacy lines (PS 2 users, per D1).
+
+### Ongoing
+
+* Merge `up/master` (or each release tag) into the release branch regularly; conflicts should now be limited to the ported features.
+* Keep fork features in clearly separated functions/files where possible (as with `supporting/shims/rivy/`) to keep future merges small.
+* Consider upstreaming the self-contained pieces (shim flavor, long-path removal, `disable`) to shrink the fork's long-term delta.
+
+## Risks
+
+| Risk | Mitigation |
+| --- | --- |
+| A fork feature is silently lost | The inventory table is the checklist; Phase 3 happens only after every **Preserve** item is ported or explicitly deferred. |
+| User shims break when switching shim flavor | Quoted-path and Sysnative fixes; flavor-switch smoke test (Phase 4, item 4). |
+| Old `scoop.cmd` shims on users' machines are "update-naive" | Keep the padding/hand-off logic for the first update from an old install; test updating from a `tr-wip.x` install. |
+| Variant syntax breaks existing `rivy/bucket` manifests or scripts | Decide D2 with the bucket in hand; for compatibility, rename variant manifests in the bucket in the same release. |
+| Cache file names change (fork `@` scheme -> upstream `#`) | Backfill/migration tool from the [TODO](todo-review.mkd) runs before or with the cut-over, so cached installers aren't re-downloaded or lost. |
+| PS 2-only users left behind | D1: legacy branches stay installable; note it in the README. |

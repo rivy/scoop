@@ -1,0 +1,52 @@
+<!-- spell-checker:ignore () PATHEXT dprint deno cmd pwsh Sysnative WOW -->
+
+# OS / cross-platform gotchas
+
+Pitfalls that show up because of the OS or shell, not because of anything specific to this project's code. Project-specific gotchas belong in [`project-guide.mkd`](project-guide.mkd) instead; keep this file for things that would apply to almost any project hit by the same OS/shell combination.
+
+## Windows: a bare dev-tool name can silently resolve to the wrong binary
+
+On Windows, some setups (WSL/Git-for-Windows/Scoop/etc. all installed side by side) put a same-named, extensionless Unix-style shim earlier on `PATH` than the real Windows executable, most commonly inside a PowerShell session. A bare invocation of a dev tool (`deno`, `dprint`, `node`, ...) can then resolve to that shim instead of the real binary. The shim can exit `0` while doing nothing, producing silent, empty output that looks like a passing check rather than an error.
+
+- Symptom: a documented command produces no output where output is expected, or otherwise seems to have "not run," with no error.
+- Fix/diagnosis: re-invoke with the explicit Windows extension (`deno.exe`, `dprint.exe`, `node.exe`, ...) to force normal `PATHEXT`-based resolution to the real binary, and compare output.
+- Don't pre-emptively append `.exe` everywhere. Extensionless is the correct, portable form (it's how `cmd.exe` resolves, and how any shell on macOS/Linux works, since there's no `PATHEXT` there at all). Only switch to the explicit extension once a specific command has actually shown this symptom in the current shell.
+- When running dev-tool commands from an agent session on Windows, prefer invoking them in a way that matches `cmd.exe`-style resolution rather than through a PowerShell session where a shim might shadow the real tool. Verify with `(Get-Command <tool>).Source` if there's any doubt which binary a bare name resolves to.
+
+## Windows: processes started through a shim inherit shim environment variables
+
+Shim launchers (Scoop's included) may set environment variables such as `SHIM_TARGET`/`SHIM_ARGS` for their target. Everything that target starts inherits them, including an agent's shell and every command it runs. Tests of shim-like behavior must clear inherited `SHIM_*` (or similar) variables first, or the results reflect the ancestor process rather than the code under test.
+
+## PowerShell: Windows PowerShell 5.1 and PowerShell 7 are different runtimes
+
+- `powershell.exe` (5.1, .NET Framework) and `pwsh.exe` (7+, .NET) differ in encodings (`-Encoding Byte` exists only in 5.1; 7 uses `-AsByteStream`), default file encodings (5.1 often writes UTF-16 or BOM-prefixed UTF-8; 7 writes UTF-8 without BOM), available APIs, and module compatibility (old PSScriptAnalyzer/Pester builds load only in 5.1).
+- Run a project's tests in the edition the project targets; don't read failures from the other edition as regressions.
+- Don't rely on `Out-File`/`Set-Content` defaults for files with strict encoding rules; write bytes explicitly (for example `[System.IO.File]::WriteAllBytes()` with `UTF8Encoding($false)`).
+
+## PowerShell 7: a bare `--` is not passed to native commands
+
+PowerShell treats a bare `--` as its own end-of-parameters marker, so `git grep pattern rev -- path` may reach git *without* the `--`, and git then misreads the path as a revision ("ambiguous argument"). Quote it (`'--'`) or pass the arguments as an array (`& 'git' @('grep', 'pattern', 'rev', '--', 'path')`).
+
+## Windows: 32-bit vs. 64-bit file-system redirection
+
+On 64-bit Windows, 32-bit processes see `%SystemRoot%\System32` redirected to `SysWOW64`, and must use `%SystemRoot%\Sysnative` to reach the real `System32`. 64-bit processes have no `Sysnative`. A .NET "AnyCPU" executable has an i386 PE header but runs as 64-bit, so header-based bitness checks get it wrong. Decide redirection from the running process (`[Environment]::Is64BitProcess`) or the CLR flags, not from the PE machine field.
+
+## .NET Framework: quotes and other characters are illegal in paths
+
+`System.IO.Path` methods on .NET Framework (`Combine`, `GetDirectoryName`, ...) throw `ArgumentException: Illegal characters in path` for `"`, `<`, `>`, `|`, and control characters. Values read from config files must be unquoted before path APIs see them. (`?` and `*` are tolerated by most methods, so URL-derived strings such as `[IO.Path]::GetExtension('https://x/y.zip?raw=1')` return `.zip?raw=1`, which is not a valid file name.)
+
+## Path separators
+
+Don't hardcode `\` or `/` as the only path separator when writing new path-joining/parsing logic (regexes included). Accept both, or use the language/runtime's standard path-joining facility instead of ad hoc string handling once path logic gets non-trivial.
+
+## Line endings
+
+If the project's `.gitattributes` doesn't already pin line endings, be aware that a fresh Windows checkout may normalize LF to CRLF on the way in. This shows up as "changed" files with no real content diff, or as a formatter/linter flagging line-ending-only churn. Check `git config core.autocrlf` and the repo's `.gitattributes` before assuming a diff is meaningful. Conversely, editors and agent file-writing tools often produce LF; in a repo that requires CRLF in the working tree (enforced by tests), normalize before finishing.
+
+## Case sensitivity
+
+Windows and macOS default filesystems are case-insensitive (but case-preserving); Linux is case-sensitive. A rename that only changes case (`Foo.ts` -> `foo.ts`) may not be detected as a change at all on Windows/macOS, and an import/require with mismatched case can work locally but fail in CI on Linux. Match filename case exactly in imports regardless of local OS behavior.
+
+## CMD: batch files are read by byte offset while running
+
+`cmd.exe` re-reads a running `.bat`/`.cmd` from the byte offset where it left off. Rewriting a batch file while it is executing (for example, a tool updating its own launcher) makes CMD resume at a stale offset in the new content. Hand control off without `call` (so nothing returns into the file), or pad the new content so the old offset lands on a safe exit.

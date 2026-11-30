@@ -1,0 +1,18 @@
+<!-- markdownlint-disable fenced-code-language -->
+<!-- spell-checker:ignore () frontmatter -->
+
+# Commands
+
+Reusable prompts, one Markdown file each:
+
+```
+commands/
+  <command-name>.mkd     # optional frontmatter + prompt body
+```
+
+Keep commands small and composable; have them defer to [`../project-guide.mkd`](../project-guide.mkd) and [`../spec-commits.mkd`](../spec-commits.mkd) for details rather than restating them. List new ones in the index below so an agent reading this directory knows they exist.
+
+| Command | Use for |
+| --- | --- |
+| [`pre-commit-check`](pre-commit-check.mkd) | Run the repo's style/test/lint gates on the pending change and draft a commit message in the repo's style |
+| [`refresh-fork-status`](refresh-fork-status.mkd) | Re-measure fork vs. upstream divergence and update `docs/fork-status.mkd` (and the inventory) with current facts |

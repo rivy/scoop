@@ -1,0 +1,79 @@
+<!-- spell-checker:ignore () rivy shimgen lessmsi innounp Pester Sysnative choco deno tilde -->
+
+# Agent guide
+
+Background, roadmap, and design rationale are in [`../docs/`](../docs/index.mkd). This file holds what an agent needs to *work* in the repo. Start with [`../docs/project-summary.mkd`](../docs/project-summary.mkd) if you have no context.
+
+## What this project is
+
+`scoop` (`rivy/scoop`, git remote `wan`) is a fork of [Scoop](https://github.com/ScoopInstaller/Scoop) (remote `up`), the command-line installer for Windows. It diverged on 2015-09-01 and is now far from upstream (about 260 fork commits vs. about 9,000 upstream; a direct merge conflicts in 54 files).
+
+Domain vocabulary:
+
+- **app**: an installable program, described by a **manifest** (`<name>.json`) in a **bucket** (a git repository or directory of manifests).
+- **variant** (fork-only): an alternative manifest `name@variant.json`, requested as `[bucket/]name[@variant]`. Upstream uses `name@version` for something else (a specific version).
+- **shim**: a small launcher in `<scoop>\shims` (on `PATH`) that runs an app's executable. This fork's `shim.exe` reads `name.shim` (`path = ...`, `args = ...`).
+- **global**: machine-wide install (`%ProgramData%\scoop`, admin), vs. per-user (`%LOCALAPPDATA%\scoop`).
+- **trial release** branches: `tr-v2`, `tr-wip`, `tr-wip.x` (the active line).
+
+## Setup
+
+- Windows 10/11 for development. The product targets Windows 7 SP1+ / PowerShell 2+.
+- **Windows PowerShell 5.1** (`powershell`) for running tests and the vendored analyzer; PowerShell 7 (`pwsh`) works for the `.agents/tools` scripts.
+- Pester **4.x** for `dbin\test.cmd` (it requires >= 4.0.7). The suite was written for Pester 3/4; Pester 5's discovery model is not supported.
+- `git` >= 2.38 (for `git merge-tree --write-tree` trial merges). Remotes: `wan` (fork), `up` (upstream), `gl` (GitLab mirror), `fork` (legacy).
+- .NET Framework 4.x (present on Windows) for `csc.exe`, used to build the shims. No SDK needed.
+- Nothing else: runtime helpers (`7z`, `curl`, MinGit, Newtonsoft.Json, PSScriptAnalyzer 1.3.0) are vendored in `vendor/`.
+
+## Workflows
+
+| Task | Command (repo root) |
+| --- | --- |
+| Style check (fast, any PS) | `.agents\tools\check-style.ps1 -Changed` (all files: no args; fix: `-Fix`) |
+| Syntax + style + unit tests | `dbin\test.cmd` (Windows PowerShell 5.1, Pester 4.x) |
+| Tests with summary report | `dbin\test+summarize.cmd` (writes `test\#TestResults.xml`) |
+| Lint (PSScriptAnalyzer 1.3.0) | `dbin\critique.cmd [FILE...]`, or `$env:TEST_ALL=$true` then `dbin\test.cmd` |
+| Build `shim.exe` + `shimgen.exe` | `powershell -File supporting\shimexe\build.ps1` |
+| Shim behavior matrix | `.agents\tools\shim-matrix.ps1` (exit code = number of regressions) |
+| Fork vs. upstream numbers | `.agents\tools\fork-divergence.ps1 [-Fetch] [-ListConflicts]` |
+| Check an upstream fact | `git show up/master:<path>`, `git grep -n <re> up/master '--' <paths>` |
+| Run scoop from the checkout | `powershell -File bin\scoop.ps1 <command> ...` (acts on the real `%LOCALAPPDATA%\scoop`; prefer `$env:SCOOP` pointing at a scratch dir) |
+| CI | AppVeyor (`.appveyor.yml`, sets `TEST_ALL`) |
+
+## Coding conventions
+
+Text and formatting (enforced by `test/00-Project.Tests.ps1`, `.editorconfig`, `.gitattributes`):
+
+- UTF-8 **without BOM**, **CRLF**, final newline, no trailing whitespace, 4-space indentation (no TABs) in **every** file, including Markdown in `docs/` and `.agents/`. (Existing exceptions: `buckets.json` and the shim C# sources contain TABs, so the TAB test already fails on them.)
+- Markdown: new files use `.mkd`; existing suffixes stay (`README.md`, `TODO.mkd`); `AGENTS.md`/`CLAUDE.md` keep `.md`. `docs/*.mkd` and `README.md` start with `<!DOCTYPE markdown><meta charset="utf-8" content="text/markdown" lang="en">`; `.agents/*.mkd` follow the seed style (a `spell-checker:ignore` comment first). Prefer ASCII; use HTML entities (`&middot;`, `&mdash;`) otherwise.
+
+PowerShell (`bin/`, `lib/`, `libexec/`, on the current line):
+
+- **PowerShell 2 compatible**: no `$PSScriptRoot` (use `$MyInvocation.MyCommand.Path | Split-Path`); `[System.IO.File]::ReadAllText()` instead of `Get-Content -Raw`; quote numeric hashtable keys; `-ErrorAction SilentlyContinue`, never `Ignore`; guard `foreach` against `$null`; no `::new()`; JSON via `ConvertFrom-JsonNET` / `ConvertTo-JsonNET` (Newtonsoft, loaded from `vendor/`), not `ConvertFrom-Json`.
+- De-lint rules: no cmdlet aliases, `$null` on the **left** of comparisons, explicit (not implicit) `$null` tests, no empty `catch`, no reserved characters in function names, avoid `Invoke-Expression`.
+- Call git as `& 'git' @( ... ) 2>$null` (keeps the analyzer quiet and argument quoting predictable).
+- Locate repo files with `rootrelpath 'lib\...'`; each `libexec/scoop-*.ps1` dot-sources `lib/core.ps1` relative to itself.
+- Messaging: use `error`/`warn`/`info`/`success`/`abort` from `lib/core.ps1` (`ERR!` / `WARN` prefixes; errors to stderr). Debug output via `debug`/`trace`; disabled `# trace ...` lines are left in place on purpose.
+- Fork origin (owner, repo, branch, CDN) is the `$default[...]` table at the top of `lib/core.ps1`; `test/01-Project-Origin.Tests.ps1` checks it. Retargeting a release means changing that table, the README install URLs/badge, and the tests together.
+
+C# (`supporting/shimexe/`):
+
+- C# **5 only** (builds with .NET Framework `csc.exe`; the `*.csproj` files are for editor IntelliSense only, `LangVersion 5`).
+- After changing `shim.cs`/`shimgen.cs`, rebuild and commit the rebuilt `.exe` files in a **separate** commit (history: `update 'shim.exe' (includes ...)`). `shimgen.exe` embeds `shim.exe`, so rebuild `shim.exe` first (`build.ps1` does).
+
+Vendored binaries: keep the original download in `vendor/<tool>/.origin/` and use the message `update vendor `<tool>` to <version> (<arch>; <notes>)`.
+
+Comments: `spell-checker:ignore` headers; dated `ToDO:` notes such as `[2026-09-08; rivy]`; URLs with `@@ <archive.is link>` mirrors.
+
+## Gotchas
+
+- **Detached HEAD.** The checkout usually sits on a detached `HEAD` (recently at `wan/tr-wip.x` plus local commits). Create a branch before committing anything substantial, and say so to the user.
+- **Never merge `up/*` directly** into the fork line (54-file conflict; upstream restructured everything). Follow [`../docs/merge-plan.mkd`](../docs/merge-plan.mkd) and the [`port-feature`](skills/port-feature/SKILL.mkd) skill.
+- **`@` means different things**: fork `name@variant`, upstream `name@version` (decision D2 pending).
+- **Three cache naming schemes**: fork `app@version@@<url_>` (`lib/install.ps1` `cache_path`), upstream legacy `app#version#<url_>`, upstream current `app#version#<sha256(url)[0..6]><ext>`. Upstream's `cache_path` returns the legacy name whenever that file exists.
+- **Name clash**: upstream already defines `Invoke-ExternalCommand`; the fork's same-named function is different.
+- **Shim compatibility findings** (quoted `path` crash, Sysnative rewrite vs. the AnyCPU shim, relative paths in upstream `Get-ShimTarget`, stale `SHIM_*` inheritance, crash on a `.shim` without `path`): see [`../docs/shim-strategy.mkd`](../docs/shim-strategy.mkd#compatibility-findings-tested-2026-11-17) and re-check with `tools/shim-matrix.ps1`.
+- **Your own shell may be shimmed.** If the agent's shell (for example `pwsh`) was launched through a Scoop shim, `SHIM_TARGET`/`SHIM_ARGS` are already set in the environment and will leak into anything you launch through `shim.exe`. `tools/shim-matrix.ps1` clears them; do the same in ad hoc tests.
+- **Files written by agent tools are often LF.** The repo requires CRLF, so finish with `tools/check-style.ps1 -Changed -Fix`.
+- **Test noise**: under `pwsh` 7 the BOM test fails (`-Encoding byte` unsupported); the style tests also scan git-ignored `supporting/shimexe/obj/` build output and the TAB-indented files noted above. Compare against a clean baseline before blaming your change.
+- **Don't run scoop against the user's real install** casually: `bin\scoop.ps1` acts on `%LOCALAPPDATA%\scoop` unless `$env:SCOOP` (and `$env:SCOOP_GLOBAL`) point elsewhere.

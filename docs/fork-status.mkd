@@ -1,0 +1,99 @@
+<!DOCTYPE markdown><meta charset="utf-8" content="text/markdown" lang="en">
+
+# Fork Status: `wan` vs `up`
+
+Snapshot of how this fork (`wan`) relates to upstream Scoop (`up`). Facts below were collected from the local repository on 2026-11-17 (remote-tracking refs as last fetched; `up/develop` was current to 2026-11-17).
+
+See also: [merge plan](merge-plan.mkd) &middot; [shim strategy](shim-strategy.mkd) &middot; [TODO review](todo-review.mkd)
+
+## Remotes
+
+| Remote | URL | Role |
+| --- | --- | --- |
+| `up` | `https://github.com/lukesampson/scoop.git` | upstream Scoop (now `ScoopInstaller/Scoop`; the old URL still resolves) |
+| `wan` | `git@github.com:rivy/scoop.git` | this fork (primary) |
+| `gl` | `git@gitlab.com:rivy/ladle.git` | GitLab mirror of `wan` branches (`gl/tr-wip.x` == `wan/tr-wip.x`) |
+| `fork` | `git@github.com:rivy/ladle.git` | legacy 2015 contribution branches (pre-`wan`) |
+
+## Current checkout
+
+* Detached `HEAD` at `wan/tr-wip.x` = `81699462` (2026-11-08, "docs ~ add a minimal ToDO ...").
+* `tr-wip.x` = `tr-wip` + 5 commits: shim `.csproj`, `.gitignore` for compiler output, `shimgen`, choco-style shim options, `shim.exe` embedded into `shimgen.exe`, and `TODO.mkd`.
+* Working tree was clean before these docs were added.
+
+## Divergence
+
+| Measure | Value |
+| --- | --- |
+| merge-base (`HEAD`, `up/master`) | `b9e52385` 2015-09-01 "Merge pull request #477 from rivy/fix-tests-core-Win10" |
+| fork-only commits (`up/master..HEAD`) | 258 |
+| upstream-only commits (`HEAD..up/master`) | 9,071 |
+| `up/master` tip | `e6aa3b36` 2026-09-30 "chore(release): Bump to version 0.6.0 (#6659)" |
+| `up/develop` tip | `fa3795af` 2026-11-17 (35 commits ahead of `up/master`) |
+| trial merge `HEAD` + `up/master` (`git merge-tree`) | **54 files in conflict** (practically every file the fork touched) |
+
+Some fork-only commits were authored upstream (Luke Sampson, Simon Hartcher, Ryan J. McDonough) and cherry-picked in 2016; their upstream originals were later rewritten, so they show up as fork changes.
+
+## Fork branches
+
+| Branch | Last commit | Relationship to `HEAD` |
+| --- | --- | --- |
+| `wan/tr-wip.x` | 2026-11-08 | **is `HEAD`** |
+| `wan/tr-wip` | 2026-09-08 | ancestor (5 behind) |
+| `wan/x` | 2022-06-17 | ancestor |
+| `wan/tr-v2` | 2016-03-06 | ancestor; PowerShell v2 trial release |
+| `wan/wip` | 2016-03-05 | ancestor; first "app variants" work |
+| `wan/xrf.repro`, `wan/xrf.repro-o` | 2023-07-27 | **2 unique commits**: reproducible `shim.exe` builds (`7824c84c`, `b2d7834f`/`8a519dd5`) |
+| `wan/tr-xp` | 2016-01-17 | **3 unique commits**: Windows XP local/global locations, `wget.exe` |
+| `wan/master`, `wan/dev` | 2017-03-06 | 1 unique commit (`2b1cf49a`, rename `appveyor.yml`; `HEAD` already has `.appveyor.yml`) |
+| `wan/t` | 2021-05-22 | 9 non-patch-equivalent commits; earlier WIP versions of commits that later landed (appear superseded) |
+| `wan/up-stage`, `wan/up-fix`, `wan/dev-*` | 2016-2017 | historical integration/topic branches |
+
+Unique work worth carrying forward: `wan/xrf.repro` (see [shim strategy](shim-strategy.mkd#reproducible-builds)). `wan/tr-xp` can stay archived unless XP support is still wanted.
+
+A full per-branch table (2026-11-29, `.agents/tools/fork-divergence.ps1`) also shows a few 2015-2016 topic branches with commits that have no patch-equivalent on `HEAD`: `wan/dev-testing` (7), `wan/dev-xp` (5), `wan/dev-extract-bucket` (3), `wan/dev-output` (1), `wan/dev-vendor` (1). These are most likely early versions of work that later landed in rewritten form; review them before deleting any branch. `wan/up-fix` and `wan/up-stage` are upstream-integration branches, so their "unique" commits are mostly upstream's. Regenerate the numbers with that tool (see the [`refresh-fork-status`](../.agents/commands/refresh-fork-status.mkd) command).
+
+## How upstream changed (as of `up/master`, v0.6.0)
+
+* **PowerShell 5 minimum** (`#Requires -Version 5` in `bin/install.ps1`). The fork targets PowerShell 2+.
+* New libraries: `autoupdate`, `database`, `description`, `diagnostic`, `download`, `json`, `psmodules`, `shortcuts`, `system`.
+* New commands: `cat`, `checkup`, `cleanup`, `download`, `hold`/`unhold`, `import`, `info`, `prefix`, `shim`, `virustotal`.
+* The in-repo `bucket/` directory is gone; manifests live in separate bucket repositories.
+* Shims: the C# shim codebase (`supporting/shimexe`) was removed upstream on 2024-04-18 (#5903). Prebuilt shims ship in `supporting/shims/{kiennq,scoopcs,71}` and are selected with `scoop config shim <name>` (`get_shim_path`, added 2020-10-22, #3998). Upstream also writes `sh` shims for Git Bash/WSL.
+* Downloads: .NET downloader plus optional `aria2`; helper apps such as 7-Zip, git, and lessmsi are found via `Test-HelperInstalled`. Nothing is vendored in the repository.
+* Cache naming: `<app>#<version>#<sha256(url)[0..6]><ext>`, falling back to the legacy `<app>#<version>#<underscored-url>` if present (see [TODO review](todo-review.mkd)).
+* CI: GitHub Actions + `PSScriptAnalyzerSettings.psd1` + Pester (`test/bin/test.ps1`). The fork uses AppVeyor + `dbin/*.cmd`.
+
+## Feature inventory
+
+"Upstream" is what `up/master` provides today, verified by reading the source unless marked *verify*. "Action" is the proposed disposition in the [merge plan](merge-plan.mkd).
+
+| # | Fork feature (key commits) | Upstream today | Action |
+| --- | --- | --- | --- |
+| 1 | PowerShell v2 compatibility: Newtonsoft JSON, no `$PSScriptRoot`, `foreach`/`get-childitem` fixes (`f8a3d972`, `c8b6e67f`, `883959b1`, ...) | requires PS 5 | **Decision D1** |
+| 2 | Enhanced `shim.exe` + `shimgen.exe` (`ae47a08d`, `0bcdee35`, `935a0d83`, `56bd93a6`, `9594d1a1`, `9b6e2ceb`) | C# shim removed; selectable prebuilt shims | **Preserve**: add as a selectable shim (see shim doc) |
+| 3 | Update-safe `scoop.cmd` + in-process CMD environment pipe (`-__CMDenvpipe`) (`28a0e2aa`, `12d79aea`, `ae6293ce`) | no equivalent; `scoop.cmd` is a plain `.ps1` wrapper | **Preserve**: port |
+| 4 | Relative-path shims, `.bat`/`.cmd` hand-off shims, exit-code-correct CMD shims (`0c03c492`, `07d28802`, `2a63ad30`) | absolute paths; also writes `sh` shims | **Preserve** (as an option; see shim doc) |
+| 5 | App variants `[bucket/]name[@variant]` -> manifest `name@variant.json` (`897415c3`, `ea130bbf`, `4d1e7f77`, `183bf7ed`) | `name@version` means *version* | **Decision D2** (syntax collision) |
+| 6 | `scoop disable` + `scoop list` enabled/disabled display (`f16eaab9`, `f7213205`) | none (`hold` only blocks updates) | **Preserve**: port |
+| 7 | Long-path (`\\?\`) removal and normalization (`0c60d151`, `cd6da955`, `63ec34f7`) | no `\\?\` handling found in `lib/` | **Preserve**: port, with tests |
+| 8 | PATH handling: `split_pathlist`, shims-first ordering, manifest path order respected (`949b0be6`, `42d77e55`, `8d880c20`, `04857d90`) | `Add-Path`/`Remove-Path`/`Split-PathLikeEnvVar` in `lib/system.ps1` | Compare behavior; port only the ordering rules still missing |
+| 9 | `curl`-based downloader with progress display (`9a7130e0`, `8e933171`, `5da6e7f8`, `62f0a643`, `738dcdf1`, `75ab720c`) | .NET + optional `aria2` | Port as an optional downloader (config), or drop (**D3**) |
+| 10 | Vendored `7z` (19.00-ZS, x32), `curl` 8.2.1 (x32), MinGit 2.10.0 (origin zip), Newtonsoft.Json 8.0.1, PSScriptAnalyzer 1.3.0 | helpers installed as apps | **Decision D3** |
+| 11 | Install/bootstrap from alternate forks, CDN (statically.io/jsDelivr), origin tests, `--insecure` (`5b57c463`, `e66121fd`, `def03533`, `test/01-Project-Origin.Tests.ps1`) | upstream's own installer; no `--insecure` found in `bin/` or `lib/` | Port retargeting into the merged line |
+| 12 | Robust self/bucket update, detached-HEAD handling (`d9880054`, `0cbeff66`, `325d8828`, `ecabccfb`) | `scoop-update` rewritten | Re-test upstream; port only the gaps |
+| 13 | Messaging levels, `ERR!`/`WARN` prefixes, stdout/stderr discipline (`215bf176`, `151859c2`, `2fa14fb9`) | own conventions | Optional, cosmetic |
+| 14 | Dev tooling: `dbin/*.cmd` (`critique`, `test`, `test+summarize`, `checkver`, `uninstall`), style tests, AppVeyor | GitHub Actions, Pester, analyzer settings | Keep the style tests that still add value; adopt upstream CI |
+| 15 | `Invoke-ExternalCommand` (`17c116d4`) | **same name already exists** (`lib/core.ps1`) | Drop the fork version (name clash) |
+| 16 | `scoop install` `--no-cache` (`31bbe2e0`) | `-k`/`--no-cache` | Drop (superseded) |
+| 17 | sha512 hashes (`b62fd525`) | md5/sha1/sha256/sha512 | Drop (superseded) |
+| 18 | ZStandard decompression (`29964cc3`) | `Expand-ZstdArchive` | Drop (superseded) |
+| 19 | installer/uninstaller `script` support, multi-line (`167212f2`, `5478b236`, `f3615369`) | `Invoke-HookScript` handles `installer`/`uninstaller` scripts | Drop; *verify* multi-line parity |
+| 20 | Arch-specific pre/post install (`9c662232`, upstream-authored) | yes | Drop (superseded) |
+| 21 | Bucket `bucket/` subdirectory layout (`d4c1ea6d`) | `Find-BucketDirectory` | Drop (superseded) |
+| 22 | Remote search of known buckets (`84993342`, `d269df20`, `70114d08`) | yes (`scoop-search.ps1`, GitHub trees API) | Drop; merge any extra known buckets into `buckets.json` |
+| 23 | Start-menu shortcuts (upstream-authored) | `lib/shortcuts.ps1` | Drop (superseded) |
+| 24 | UTF-8 output without BOM (`fc1e004b`) | `Out-UTF8File` | Drop (superseded) |
+| 25 | Reduced default `bucket/` (7zip, curl, git) | no in-repo bucket | Move to `rivy/bucket` |
+| 26 | Multi-argument `disable`/`search`/`reset`/`uninstall`/`which` (`ffff9d70`) | some commands accept several apps (*verify each*) | Port only the gaps |
+| 27 | Reproducible `shim.exe` build (**unmerged**, `wan/xrf.repro`) | n/a | **Preserve**: fold into the shim port |
