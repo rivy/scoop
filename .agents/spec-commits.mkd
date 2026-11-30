@@ -71,8 +71,8 @@ Check real history (`git log -30`) for the tone before writing anything non-triv
 ## Checklist before committing
 
 1. `.agents\tools\check-style.ps1 -Changed` is clean (use `-Fix` for CRLF/BOM/whitespace).
-2. `dbin\test.cmd` in Windows PowerShell 5.1 shows no *new* failures compared with a clean baseline (known noise is listed in [`project-guide.mkd`](project-guide.mkd#gotchas)).
-3. For changed `.ps1` files: `dbin\critique.cmd <files>` (PSScriptAnalyzer 1.3.0) is clean.
+2. The tests (see [setup](project-guide.mkd#setup) for the Pester version) in Windows PowerShell 5.1 show no *new* failures compared with a clean baseline (known noise is listed in [`project-guide.mkd`](project-guide.mkd#gotchas)).
+3. For changed `.ps1` files: `dbin\critique.cmd <files>` (PSScriptAnalyzer 1.3.0) is clean; re-run before acting on a finding, as the analyzer is flaky.
 4. Shim changes: `supporting\shimexe\build.ps1` rebuilt both binaries, and `.agents\tools\shim-matrix.ps1` reports no `FAIL`. Update `docs/shim-strategy.mkd` for any `FIXED?`.
 5. Behavior changes (not just doc/test changes): exercise the change manually, with `$env:SCOOP` pointing at a scratch directory rather than the user's real install.
 6. The header matches the format above; add a body only where it earns its place.

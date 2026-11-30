@@ -17,11 +17,13 @@ cleared unless a case sets them). Each case compares the observed behavior with 
 Inputs:
   -ShimExe <path>     shim under test (default: supporting\shimexe\shim.exe)
   -ShimGenExe <path>  shimgen under test (default: supporting\shimexe\shimgen.exe)
-  -WorkDir <path>     scratch directory (default: a new directory under $env:TEMP)
-  -Keep               keep the scratch directory afterwards
+  -WorkDir <path>     parent for the scratch directory (default: $env:TEMP; created if missing);
+                      a new, uniquely named subdirectory is always created inside it, and only
+                      that subdirectory is ever written to or removed
+  -Keep               keep the scratch subdirectory afterwards
 
 Outputs: one line per case plus a summary. Exit code: number of FAIL results (0 = no regressions).
-Permissions: writes only inside -WorkDir; runs the shim against %SystemRoot%\System32\cmd.exe.
+Permissions: writes/removes only its own new subdirectory of -WorkDir; runs the shim against %SystemRoot%\System32\cmd.exe.
 
 .EXAMPLE
 .agents\tools\shim-matrix.ps1
@@ -41,9 +43,12 @@ if (-not $ShimGenExe) { $ShimGenExe = Join-Path -Path $repoRoot -ChildPath 'supp
 if (-not (Test-Path -LiteralPath $ShimExe -PathType Leaf)) { throw "shim-matrix: shim not found: $ShimExe" }
 $ShimExe = (Resolve-Path -LiteralPath $ShimExe).Path
 
-if (-not $WorkDir) { $WorkDir = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ('shim-matrix.' + [guid]::NewGuid().ToString('N').Substring(0, 8)) }
-$null = New-Item -ItemType Directory -Path $WorkDir -Force
-$WorkDir = (Resolve-Path -LiteralPath $WorkDir).Path
+# always work in a brand-new subdirectory, so cleanup can never remove anything pre-existing
+if (-not $WorkDir) { $WorkDir = [System.IO.Path]::GetTempPath() }
+if (-not (Test-Path -LiteralPath $WorkDir -PathType Container)) { $null = New-Item -ItemType Directory -Path $WorkDir -ErrorAction Stop }
+$parentDir = (Resolve-Path -LiteralPath $WorkDir -ErrorAction Stop).ProviderPath
+$scratchDir = Join-Path -Path $parentDir -ChildPath ('shim-matrix.' + [guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $scratchDir -ErrorAction Stop  # no -Force: fail if it exists
 
 $cmdExe = Join-Path -Path $env:SystemRoot -ChildPath 'System32\cmd.exe'
 $utf8NoBom = New-Object -TypeName System.Text.UTF8Encoding -ArgumentList $false
@@ -53,10 +58,10 @@ function Initialize-ShimFixture {
     # copy the shim as <Name>.exe and write <Name>.shim (unless $Config is $null); returns the exe path
     # NOTE: $Config is untyped on purpose; a [string] parameter would turn $null into ''
     param([string] $Name, $Config)
-    $exe = Join-Path -Path $WorkDir -ChildPath "$Name.exe"
+    $exe = Join-Path -Path $scratchDir -ChildPath "$Name.exe"
     Copy-Item -LiteralPath $ShimExe -Destination $exe -Force
     if ($null -ne $Config) {
-        [System.IO.File]::WriteAllText((Join-Path -Path $WorkDir -ChildPath "$Name.shim"), $Config, $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path -Path $scratchDir -ChildPath "$Name.shim"), $Config, $utf8NoBom)
     }
     $exe
 }
@@ -71,7 +76,7 @@ function Invoke-ShimProcess {
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.CreateNoWindow = $true
-    $psi.WorkingDirectory = $WorkDir
+    $psi.WorkingDirectory = $scratchDir
     $inherited = @($psi.EnvironmentVariables.Keys | Where-Object { $_ -like 'SHIM_*' })
     foreach ($name in $inherited) { $psi.EnvironmentVariables.Remove($name) }
     if ($Environment) { foreach ($key in $Environment.Keys) { $psi.EnvironmentVariables[$key] = [string]$Environment[$key] } }
@@ -116,8 +121,8 @@ $r = Invoke-ShimProcess -FilePath $exe -Arguments '/c exit 7'
 Add-Result -Case 'quoted absolute path (upstream .shim format)' -Ok ($r.ExitCode -eq 7) -Detail (Get-OneLine -Text "exit=$($r.ExitCode) $($r.StdErr)" -Max 120) -Known 'shim-strategy finding 1'
 
 # 3. relative path, resolved against the shim's own directory
-if ([System.IO.Path]::GetPathRoot($WorkDir) -ieq [System.IO.Path]::GetPathRoot($cmdExe)) {
-    $fromUri = New-Object -TypeName System.Uri -ArgumentList ($WorkDir.TrimEnd('\') + '\')
+if ([System.IO.Path]::GetPathRoot($scratchDir) -ieq [System.IO.Path]::GetPathRoot($cmdExe)) {
+    $fromUri = New-Object -TypeName System.Uri -ArgumentList ($scratchDir.TrimEnd('\') + '\')
     $toUri = New-Object -TypeName System.Uri -ArgumentList $cmdExe
     $relativePath = [System.Uri]::UnescapeDataString($fromUri.MakeRelativeUri($toUri).ToString()) -replace '/', '\'
     $exe = Initialize-ShimFixture -Name 'rel' -Config "path = $relativePath`r`n"
@@ -178,15 +183,15 @@ Add-Result -Case '.shim without path reports error, exit 1' -Ok (($r.ExitCode -e
 
 # 10. shimgen: sidecar mode, and --embed (config resource overrides any sidecar)
 if (Test-Path -LiteralPath $ShimGenExe -PathType Leaf) {
-    $genOut = Join-Path -Path $WorkDir -ChildPath 'gen.exe'
+    $genOut = Join-Path -Path $scratchDir -ChildPath 'gen.exe'
     $null = & $ShimGenExe --output $genOut --path $cmdExe --args '/d'
     $r = Invoke-ShimProcess -FilePath $genOut -Arguments '/c exit 5'
-    $sidecar = Join-Path -Path $WorkDir -ChildPath 'gen.shim'
+    $sidecar = Join-Path -Path $scratchDir -ChildPath 'gen.shim'
     Add-Result -Case 'shimgen sidecar shim' -Ok (($r.ExitCode -eq 5) -and (Test-Path -LiteralPath $sidecar)) -Detail "exit=$($r.ExitCode)"
 
-    $embOut = Join-Path -Path $WorkDir -ChildPath 'emb.exe'
+    $embOut = Join-Path -Path $scratchDir -ChildPath 'emb.exe'
     $null = & $ShimGenExe --output $embOut --path $cmdExe --embed
-    [System.IO.File]::WriteAllText((Join-Path -Path $WorkDir -ChildPath 'emb.shim'), "path = C:\does-not-exist.exe`r`n", $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path -Path $scratchDir -ChildPath 'emb.shim'), "path = C:\does-not-exist.exe`r`n", $utf8NoBom)
     $r = Invoke-ShimProcess -FilePath $embOut -Arguments '/c exit 6'
     Add-Result -Case 'shimgen --embed (resource overrides sidecar)' -Ok ($r.ExitCode -eq 6) -Detail "exit=$($r.ExitCode)"
 } else {
@@ -196,7 +201,7 @@ if (Test-Path -LiteralPath $ShimGenExe -PathType Leaf) {
 foreach ($result in $results) { Write-Output ('{0,-7} {1} :: {2}' -f $result.Status, $result.Case, $result.Detail) }
 $failCount = @($results | Where-Object { $_.Status -eq 'FAIL' }).Count
 $summary = ($results | Group-Object -Property Status | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' '
-Write-Output "shim-matrix: $summary (shim: $ShimExe; scratch: $WorkDir)"
+Write-Output "shim-matrix: $summary (shim: $ShimExe; scratch: $scratchDir)"
 
-if (-not $Keep) { Remove-Item -LiteralPath $WorkDir -Recurse -Force -ErrorAction SilentlyContinue }
+if (-not $Keep) { Remove-Item -LiteralPath $scratchDir -Recurse -Force -ErrorAction SilentlyContinue }
 exit $failCount

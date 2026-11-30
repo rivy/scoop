@@ -6,7 +6,7 @@ Check (and optionally fix) this repository's text-file style rules.
 Mirrors the 'Style constraints for non-binary project files' block of `test/00-Project.Tests.ps1`
 without needing Pester, and works under both Windows PowerShell 5.1 and PowerShell 7+.
 
-Rules: no UTF-8 BOM; file ends with a newline; CRLF newlines only; no trailing whitespace;
+Rules: valid UTF-8; no UTF-8 BOM; file ends with a newline; CRLF newlines only; no trailing whitespace;
 leading whitespace is spaces only (makefiles excepted). Files under `.git/` and `vendor/`,
 `*.exe`, `*.zip`, empty files, and files containing NUL bytes (binary) are skipped.
 
@@ -15,10 +15,12 @@ Inputs:
   -Changed         check only files changed vs. HEAD plus untracked (non-ignored) files
   (neither)        check all tracked + untracked (non-ignored) files, per `git ls-files`
   -Fix             rewrite violating files in place: strip BOM, normalize to CRLF, trim
-                   trailing whitespace, add a final newline (TAB indentation is reported only)
+                   trailing whitespace, add a final newline (TAB indentation is reported only).
+                   Files that are not valid UTF-8 are reported and NEVER rewritten (decoding them
+                   as UTF-8 would destroy their non-ASCII bytes).
 
 Outputs: one line per violation (`<path>:<line>: <rule>`) and a summary line.
-Exit code: 0 if no violations remain, 1 otherwise.
+Exit code: 0 if no violations remain; 1 otherwise, or if a path or git query fails.
 Permissions: read-only unless -Fix is given (then writes only to the violating files).
 
 Note: unlike this tool, the Pester test also scans git-ignored files (e.g. build output in
@@ -42,7 +44,9 @@ $repoRoot = [System.IO.Path]::GetFullPath(($repoRoot -replace '/', '\'))
 
 function Get-GitPathList {
     param([string[]] $GitArgument)
-    $raw = & git -C $repoRoot @GitArgument 2>$null
+    $raw = & git -C $repoRoot @GitArgument
+    # a failed query must not look like "no files, no violations"
+    if ($LASTEXITCODE -ne 0) { throw "check-style: git $($GitArgument -join ' ') failed (exit $LASTEXITCODE)" }
     $list = @()
     if ($raw) {
         $list = @(([string]::Join("`n", @($raw))) -split "`0" | Where-Object { $_ -and $_.Trim() } | ForEach-Object { $_.Trim() })
@@ -53,7 +57,7 @@ function Get-GitPathList {
 $candidates = @()
 if ($Path) {
     foreach ($p in $Path) {
-        if (-not (Test-Path -LiteralPath $p)) { Write-Warning "check-style: no such path: $p"; continue }
+        if (-not (Test-Path -LiteralPath $p)) { throw "check-style: no such path: $p" }
         $item = Get-Item -LiteralPath $p -Force
         if ($item.PSIsContainer) {
             $candidates += @(Get-ChildItem -LiteralPath $item.FullName -Recurse -Force | Where-Object { -not $_.PSIsContainer } | ForEach-Object { $_.FullName })
@@ -71,7 +75,8 @@ if ($Path) {
 }
 
 $excludePattern = '^(\.git|vendor)\\|\.(exe|zip)$'
-$utf8NoBom = New-Object -TypeName System.Text.UTF8Encoding -ArgumentList $false
+# strict: throws on invalid bytes instead of silently substituting U+FFFD
+$utf8NoBom = New-Object -TypeName System.Text.UTF8Encoding -ArgumentList $false, $true
 
 $checked = 0
 $skipped = 0
@@ -93,7 +98,13 @@ foreach ($full in ($candidates | Sort-Object -Unique)) {
     $hasBom = ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)
     if ($hasBom) { $problems += "${rel}:1: leading UTF-8 BOM" }
 
-    $text = $utf8NoBom.GetString($bytes)
+    $text = $null
+    try { $text = $utf8NoBom.GetString($bytes) } catch { $text = $null }
+    if ($null -eq $text) {
+        Write-Output "${rel}: not valid UTF-8 (never rewritten; convert it by hand)"
+        $violations++
+        continue
+    }
     if ($hasBom) { $text = $text.Substring(1) }
 
     if (-not $text.EndsWith("`n")) { $problems += "${rel}: does not end with a newline" }

@@ -6,8 +6,8 @@
 
 Run these from the repo root, in **Windows PowerShell 5.1** (`powershell`) unless noted. The Pester tests and the vendored PSScriptAnalyzer target 5.1.
 
-- Style check of changed files (any PowerShell): `.agents\tools\check-style.ps1 -Changed` (add `-Fix` to normalize CRLF, BOM, and whitespace)
-- Tests: `dbin\test.cmd` (Pester >= 4.0.7); lint: `dbin\critique.cmd [FILE...]`; full critique gate: set `$env:TEST_ALL=$true` before testing
+- Style check of changed files (any PowerShell): `.agents\tools\check-style.ps1 -Changed` (add `-Fix` to normalize CRLF, BOM, and whitespace; files that are not valid UTF-8 are reported, never rewritten)
+- Tests: `dbin\test.cmd` (refuses to run with Pester < 4.0.7, such as the 3.4.0 bundled with Windows; see the [project guide](.agents/project-guide.mkd#setup)); lint: `dbin\critique.cmd [FILE...]`; full critique gate: set `$env:TEST_ALL=$true` before testing
 - Build shims: `powershell -File supporting\shimexe\build.ps1`; behavior check: `.agents\tools\shim-matrix.ps1`
 - Fork vs. upstream numbers: `.agents\tools\fork-divergence.ps1`
 

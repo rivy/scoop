@@ -23,9 +23,9 @@ Shim launchers (Scoop's included) may set environment variables such as `SHIM_TA
 - Run a project's tests in the edition the project targets; don't read failures from the other edition as regressions.
 - Don't rely on `Out-File`/`Set-Content` defaults for files with strict encoding rules; write bytes explicitly (for example `[System.IO.File]::WriteAllBytes()` with `UTF8Encoding($false)`).
 
-## PowerShell 7: a bare `--` is not passed to native commands
+## PowerShell: a bare `--` is not passed to native commands
 
-PowerShell treats a bare `--` as its own end-of-parameters marker, so `git grep pattern rev -- path` may reach git *without* the `--`, and git then misreads the path as a revision ("ambiguous argument"). Quote it (`'--'`) or pass the arguments as an array (`& 'git' @('grep', 'pattern', 'rev', '--', 'path')`).
+PowerShell (verified in both 5.1 and 7.6) treats a bare `--` as its own end-of-parameters marker, so `git grep pattern rev -- path` may reach git *without* the `--`, and git then misreads the path as a revision ("ambiguous argument"). Quote it (`'--'`) or pass the arguments as an array (`& 'git' @('grep', 'pattern', 'rev', '--', 'path')`). Don't hide stderr (`2>$null`) while searching: a failed command then looks exactly like "no match".
 
 ## Windows: 32-bit vs. 64-bit file-system redirection
 
