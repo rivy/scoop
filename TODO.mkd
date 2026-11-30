@@ -4,6 +4,8 @@ Create a tool that processes every JSON installer manifest in the `rivy/bucket` 
 
 The bucket URL will be supplied later.
 
+See also: [review notes](docs/todo-review.mkd) (this fork's own `@`-style cache names, edge cases, and a simpler route via `scoop download`).
+
 ## Workflow
 
 - Recursively read all JSON manifests in the selected bucket.
