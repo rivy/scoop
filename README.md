@@ -60,6 +60,16 @@ If you've built software that you'd like others to use, `scoop` is an alternativ
 
 ### [Documentation](https://github.com/lukesampson/scoop/wiki)
 
+### Fork notes
+
+This repository is a fork of upstream [Scoop](https://github.com/ScoopInstaller/Scoop). Notes on the fork live in [`docs/`](docs/index.mkd):
+
+* [Project summary](docs/project-summary.mkd) &middot; start here: project overview, conventions, current work, and future plans (for developers and AI agents)
+* [Fork status](docs/fork-status.mkd) &middot; how this fork differs from upstream, and an inventory of its extra features
+* [Merge plan](docs/merge-plan.mkd) &middot; plan for moving onto current upstream while keeping the fork's functionality
+* [Shim strategy](docs/shim-strategy.mkd) &middot; design of the fork's `shim.exe`/`shimgen.exe` and CMD shims, and how they are preserved
+* [TODO review](docs/todo-review.mkd) &middot; notes on [`TODO.mkd`](TODO.mkd) (download-cache backfill)
+
 Inspiration
 -----------
 
