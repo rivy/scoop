@@ -17,7 +17,7 @@ Distinguishing goals of the fork:
 * **CMD as a first-class shell**: `scoop.cmd` can update itself while running, and `scoop` can change the *calling* CMD session's environment (the environment pipe).
 * **Enhanced shims**: its own `shim.exe` and `shimgen.exe` (target info via `SHIM_*`, Chocolatey-style `--shimgen-*` flags, embedded configs, relocatable relative paths). See [shim strategy](shim-strategy.mkd).
 * **App variants**: `[bucket/]name[@variant]`, backed by `name@variant.json` manifests.
-* Other additions: `scoop disable`, long-path (`\\?\`) removal, an optional `curl` downloader, careful PATH ordering, and install/self-update from alternate forks and CDNs.
+* Other additions: `scoop disable`, long-path (`\\?\`) removal, a vendored-`curl` downloader, careful PATH ordering, and install/self-update from alternate forks and CDNs.
 
 ## Repository orientation
 
@@ -53,7 +53,7 @@ Typical flows:
 | `up` | `lukesampson/scoop` -> `ScoopInstaller/Scoop` | upstream |
 | `fork` | `rivy/ladle` (GitHub) | legacy 2015 contribution branches |
 
-* Active line: **`tr-wip.x`** ("trial release, work in progress, extended"), built on `tr-wip`. The README install URLs and the AppVeyor badge point at `tr-wip`.
+* Active line: **`tr-wip.x`**, built on `tr-wip`. The README install URLs and the AppVeyor badge point at `tr-wip`.
 * `tr-v2` is the 2016 PowerShell v2 trial release (an ancestor). `wan/xrf.repro` holds unmerged reproducible-shim-build commits. `wan/tr-xp` holds unmerged Windows XP experiments.
 * The working checkout is usually a **detached `HEAD`** at `wan/tr-wip.x`. Create a local branch before committing.
 
@@ -65,7 +65,7 @@ The canonical, detailed versions live in `.agents/` (readable by people too), so
 * [`.agents/spec-commits.mkd`](../.agents/spec-commits.mkd): commit messages (`type ~ (scope) summary`, `# [why]` bodies, binaries committed separately, no AI attribution).
 * [`.agents/project-structure.mkd`](../.agents/project-structure.mkd): directory and function maps, and how the pieces fit.
 
-In short: every text file is UTF-8 without BOM, CRLF, with a final newline and no trailing whitespace (enforced by `test/00-Project.Tests.ps1`, which scans all files); new Markdown files use `.mkd`; `bin/`, `lib/`, `libexec/` stay PowerShell 2 compatible; tests run in Windows PowerShell 5.1 with Pester 4.x (`dbin\test.cmd`); a quick style check is `.agents\tools\check-style.ps1 -Changed`.
+In short: every text file is UTF-8 without BOM, CRLF, with a final newline and no trailing whitespace (enforced by `test/00-Project.Tests.ps1`, which scans all files); new Markdown files use `.mkd`; `bin/`, `lib/`, `libexec/` stay PowerShell 2 compatible; tests run in Windows PowerShell 5.1 with Pester >= 4.0.7 (`dbin\test.cmd`); a quick style check is `.agents\tools\check-style.ps1 -Changed`.
 
 ## Current work (as of 2026-11-29)
 
@@ -73,9 +73,9 @@ In short: every text file is UTF-8 without BOM, CRLF, with a final newline and n
 | --- | --- | --- |
 | 2026-09 / 2026-10 | Shim overhaul on `tr-wip.x`: shim rules revised, `shim.csproj`, `shimgen.exe` (sidecar or embedded config, embedded template), `--shimgen-*` flags, VERSIONINFO | committed |
 | 2026-11-08 | `TODO.mkd`: tool to backfill the download cache under upstream's checksum naming, with an optional backup cache for offline reinstall | planned; reviewed in [TODO review](todo-review.mkd) |
-| 2026-11-17 | Fork vs. upstream analysis, merge plan, shim strategy docs (`docs/`), README "Fork notes", `TODO.mkd` pointer | written; **not yet committed** |
-| 2026-11-29 | This summary; README/TODO links committed (`fbe6e27e`) | summary written; `docs/` not yet committed |
-| 2026-11-29 | Agent scaffolding from the `AI-seed-repo` seed: `AGENTS.md`, `CLAUDE.md`, `.agents/` (guide, structure, commit spec, OS gotchas, commands, skills, tools `check-style` / `shim-matrix` / `fork-divergence`) | written; not yet committed |
+| 2026-11-17 | Fork vs. upstream analysis, merge plan, shim strategy docs (`docs/`), README "Fork notes", `TODO.mkd` pointer | committed (`b567f4a3`) |
+| 2026-11-29 | This summary; README/TODO links committed (`fbe6e27e`) | committed (`b567f4a3`) |
+| 2026-11-29 | Agent scaffolding from the `AI-seed-repo` seed: `AGENTS.md`, `CLAUDE.md`, `.agents/` (guide, structure, commit spec, OS gotchas, commands, skills, tools `check-style` / `shim-matrix` / `fork-divergence`) | committed (`b567f4a3`); tool safety fixes and doc corrections followed |
 | 2026-11-29 | `shim-matrix` found shim finding 6 (a `.shim` without `path` crashes) | documented in [shim strategy](shim-strategy.mkd) |
 
 ## Future plans
