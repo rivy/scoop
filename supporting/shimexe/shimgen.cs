@@ -47,28 +47,73 @@ namespace shimgen
 		// options that take a value
 		static readonly string[] ValueOptions = { "--output", "-o", "--path", "-p", "--args", "-a", "--template", "--exclude", "-x", "--env", "-e", "--max-depth", "--description" };
 
-		static void WriteUsage()
+		const int HelpColumn = 32;
+
+		// one help entry: `term` in the left column, `lines` in the right; a long `term` puts the text on the next line
+		static void WriteHelpItem(string term, params string[] lines)
 		{
-			Console.Error.WriteLine("usage: shimgen [OPTIONS] TARGET [SHIM_NAME]   (like `ln TARGET LINK_NAME`)");
-			Console.Error.WriteLine("  TARGET             target executable; a bare name (no `\\`, `/`, or `:`; eg, `jq`) is found on PATH (`.exe`/`.com`; must match exactly once),");
-			Console.Error.WriteLine("                     o/w the path is relative to the current directory (use `.\\name.exe` for a file there)");
-			Console.Error.WriteLine("  SHIM_NAME          shim to create; if missing, the TARGET base name in the current directory; if a directory (or ending in `\\`),");
-			Console.Error.WriteLine("                     the TARGET base name in that directory; without an executable (PATHEXT) extension, TARGET's extension is added");
-			Console.Error.WriteLine("                     (`.exe`, unless TARGET is a `.com`)");
-			Console.Error.WriteLine("OPTIONS");
-			Console.Error.WriteLine("  --path <target>    alternative to the TARGET argument");
-			Console.Error.WriteLine("  --output <shim>    alternative to the SHIM_NAME argument");
-			Console.Error.WriteLine("  --exclude <dir>    skip <dir> when finding a bare-name target on PATH (repeatable; the shim's own directory is always skipped)");
-			Console.Error.WriteLine("  --relative         store the target path relative to the shim's directory (default: absolute)");
-			Console.Error.WriteLine("  --args \"<args>\"    arguments inserted before any passed-through arguments");
-			Console.Error.WriteLine("  --env NAME=VALUE   set NAME for the target (repeatable; %VAR% references expand at run time); `NAME=` clears NAME");
-			Console.Error.WriteLine("  --max-depth N      per-shim recursion limit (default 8; 0 disables)");
-			Console.Error.WriteLine("  --description <s>  set the shim's file description (default: the template's, unchanged)");
-			Console.Error.WriteLine("  --description-from-target  set the shim's file description to TARGET's (or its file name) + \"" + DescriptionSuffix + "\"");
-			Console.Error.WriteLine("  --embed            embed the config in the shim (default: sidecar `SHIM_NAME.shim` file)");
-			Console.Error.WriteLine("  --template <exe>   shim template (default: the `shim.exe` embedded in shimgen)");
-			Console.Error.WriteLine("  --noop             show the resolved shim, target, and configuration, without writing anything");
-			Console.Error.WriteLine("  --dry-run          same as --noop");
+			var left = "  " + term;
+			var first = 0;
+			if (left.Length < HelpColumn)
+			{
+				Console.WriteLine(left.PadRight(HelpColumn) + (lines.Length > 0 ? lines[0] : ""));
+				first = 1;
+			}
+			else
+			{
+				Console.WriteLine(left);
+			}
+			for (var i = first; i < lines.Length; i++) Console.WriteLine(new string(' ', HelpColumn) + lines[i]);
+		}
+
+		// short usage error (to stderr), like `ln`
+		static int UsageError(string message)
+		{
+			Console.Error.WriteLine("shimgen: " + message);
+			Console.Error.WriteLine("Try `shimgen --help` for more information.");
+			return 1;
+		}
+
+		static void WriteHelp()
+		{
+			Console.WriteLine("Create a command shim: a small program that runs TARGET, with optional added");
+			Console.WriteLine("arguments and environment changes.");
+			Console.WriteLine();
+			Console.WriteLine("Usage: shimgen [OPTION]... TARGET SHIM_NAME");
+			Console.WriteLine("       shimgen [OPTION]... TARGET");
+			Console.WriteLine("       shimgen [OPTION]... TARGET DIRECTORY");
+			Console.WriteLine();
+			Console.WriteLine("Options:");
+			WriteHelpItem("-a, --args <ARGS>", "arguments to put before those passed to the shim");
+			WriteHelpItem("-e, --env <NAME=VALUE>", "set NAME for the target; `NAME=` removes it", "(repeatable; %VAR% expands when the shim runs)");
+			WriteHelpItem("    --max-depth <N>", "recursion limit (default 8; 0 disables)");
+			WriteHelpItem("-x, --exclude <DIR>", "skip DIR when finding a bare-name TARGET on PATH", "(repeatable)");
+			WriteHelpItem("    --relative", "store TARGET's path relative to the shim", "(default: absolute)");
+			WriteHelpItem("    --embed", "store the configuration inside the shim", "(default: a SHIM_NAME.shim file beside it)");
+			WriteHelpItem("    --description <TEXT>", "set the shim's file description");
+			WriteHelpItem("    --description-from-target", "use TARGET's file description (or file name),", "with \"" + DescriptionSuffix.Trim() + "\" added");
+			WriteHelpItem("    --template <EXE>", "shim program to copy (default: shimgen's", "built-in shim.exe)");
+			WriteHelpItem("-p, --path <TARGET>", "same as the TARGET argument");
+			WriteHelpItem("-o, --output <SHIM_NAME>", "same as the SHIM_NAME (or DIRECTORY) argument");
+			WriteHelpItem("    --noop", "show the shim, target, description, and", "configuration, without writing anything");
+			WriteHelpItem("    --dry-run", "same as --noop");
+			WriteHelpItem("-h, --help", "show this help");
+			Console.WriteLine();
+			Console.WriteLine("In the 1st form, create the shim SHIM_NAME for TARGET.");
+			Console.WriteLine("In the 2nd form, create the shim in the current directory, named after TARGET.");
+			Console.WriteLine("In the 3rd form, create the shim in DIRECTORY, named after TARGET.");
+			Console.WriteLine("A SHIM_NAME without an executable (PATHEXT) extension gets TARGET's: .exe, or");
+			Console.WriteLine(".com for a .com TARGET.");
+			Console.WriteLine();
+			Console.WriteLine("A TARGET without `\\`, `/` or `:` (eg, `jq`) is found on PATH as a .com or .exe,");
+			Console.WriteLine("skipping the shim's directory; the current directory isn't searched. It must");
+			Console.WriteLine("match exactly once. Any other TARGET is a path, relative to the current");
+			Console.WriteLine("directory (use `.\\NAME.exe` for a file there).");
+			Console.WriteLine();
+			Console.WriteLine("Running shimgen again for an existing shim replaces it and its configuration.");
+			Console.WriteLine("Without --description or --description-from-target, the shim keeps the");
+			Console.WriteLine("template's file description. Run a shim with `--shimgen-help` to see its");
+			Console.WriteLine("options and configuration.");
 		}
 
 		static int Main(string[] args)
@@ -88,8 +133,7 @@ namespace shimgen
 				}
 				if (i + 1 >= args.Length && Array.IndexOf(ValueOptions, args[i]) >= 0)
 				{
-					Console.Error.WriteLine("shimgen: ERR!: missing value for " + args[i]);
-					return 1;
+					return UsageError("ERR!: missing value for " + args[i]);
 				}
 				switch (args[i])
 				{
@@ -98,7 +142,7 @@ namespace shimgen
 						break;
 					case "--help":
 					case "-h":
-						WriteUsage();
+						WriteHelp();
 						return 0;
 					case "--description":
 						description = args[++i];
@@ -145,8 +189,7 @@ namespace shimgen
 							var envValue = eq < 0 ? "" : spec.Substring(eq + 1).Trim();
 							if (envName.Length == 0 || envName.IndexOfAny(new[] { ' ', '\t' }) >= 0)
 							{
-								Console.Error.WriteLine("Invalid --env specification: " + spec);
-								return 1;
+								return UsageError("ERR!: invalid --env value (expected NAME=VALUE): " + spec);
 							}
 							envLines.Add("env." + envName + " = " + envValue);
 						}
@@ -157,22 +200,19 @@ namespace shimgen
 							int parsed;
 							if (!int.TryParse(maxDepth, out parsed))
 							{
-								Console.Error.WriteLine("Invalid --max-depth value: " + maxDepth);
-								return 1;
+								return UsageError("ERR!: invalid --max-depth value (expected an integer): " + maxDepth);
 							}
 						}
 						break;
 					default:
-						Console.Error.WriteLine("Unrecognized argument: " + args[i]);
-						return 1;
+						return UsageError("ERR!: unrecognized option: " + args[i]);
 				}
 			}
 
 			// TARGET [SHIM_NAME] (positional), or the equivalent `--path`/`--output` options
 			if (positional.Count > 2)
 			{
-				Console.Error.WriteLine("shimgen: ERR!: too many arguments (expected TARGET [SHIM_NAME]): " + string.Join(" ", positional.ToArray()));
-				return 1;
+				return UsageError("ERR!: too many arguments (expected TARGET [SHIM_NAME]): " + string.Join(" ", positional.ToArray()));
 			}
 			if (positional.Count >= 1)
 			{
@@ -186,8 +226,7 @@ namespace shimgen
 			}
 			if (string.IsNullOrEmpty(path))
 			{
-				WriteUsage();
-				return 1;
+				return UsageError("ERR!: missing TARGET");
 			}
 
 			// shim directory (and name, if given), like `ln`: missing => current directory; existing directory
@@ -307,8 +346,7 @@ namespace shimgen
 			// TARGET's file description (or file name) + suffix
 			if (description != null && targetDescription)
 			{
-				Console.Error.WriteLine("shimgen: ERR!: use either `--description` or `--description-from-target`, not both");
-				return 1;
+				return UsageError("ERR!: use either `--description` or `--description-from-target`, not both");
 			}
 			if (targetDescription)
 			{
