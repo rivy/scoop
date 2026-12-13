@@ -102,6 +102,13 @@ namespace shim
 		static readonly IntPtr RT_RCDATA_PTR = (IntPtr)RT_RCDATA;
 		const string ShimConfigResourceName = "SHIM_CONFIG"; // must match `shimgen`'s embedded resource name
 
+		// recursion guard: each shim tracks its own nesting depth in an inherited environment variable,
+		// keyed by shim name + hash of the shim's full path (eg, `SHIM_DEPTH_jq_1A2B3C4D`); this catches
+		// loops through other launchers (eg, a mise shim falling back to PATH and finding this shim again)
+		const string GuardVariablePrefix = "SHIM_DEPTH_";
+		const int DefaultMaxDepth = 8;
+		const int RecursionLimitExitCode = 1;
+
 		enum CtrlSignalType
 		{
 			CTRL_C_EVENT = 0,
@@ -152,6 +159,26 @@ namespace shim
 			var config = ParseConfig(configText);
 			var pathOfTarget = Path.Combine(dir, Get(config, "path")).Trim();
 			var additionalTargetArgs = Get(config, "args");
+
+			// recursion guard (per shim); max depth precedence: config `max_depth` > env `SHIM_MAX_DEPTH` > default
+			// * a max depth of 0 (or less) disables the guard
+			var guardVariable = GuardVariableName(name, exe);
+			var maxDepth = DefaultMaxDepth;
+			int parsedMaxDepth;
+			if (int.TryParse((Environment.GetEnvironmentVariable("SHIM_MAX_DEPTH") ?? "").Trim(), out parsedMaxDepth)) maxDepth = parsedMaxDepth;
+			if (int.TryParse((Get(config, "max_depth") ?? "").Trim(), out parsedMaxDepth)) maxDepth = parsedMaxDepth;
+			int inheritedDepth;
+			if (!int.TryParse((Environment.GetEnvironmentVariable(guardVariable) ?? "").Trim(), out inheritedDepth) || inheritedDepth < 0) inheritedDepth = 0;
+			var depth = inheritedDepth + 1;
+			if (maxDepth > 0 && depth > maxDepth)
+			{
+				Console.Error.WriteLine("shim: ERR!: recursion limit exceeded for '" + name + "' (depth " + depth + " > max " + maxDepth + ")");
+				Console.Error.WriteLine("shim: shim   : " + exe);
+				Console.Error.WriteLine("shim: target : " + pathOfTarget);
+				Console.Error.WriteLine("shim: the target (or something it runs) is resolving back to this shim; use an absolute target path,");
+				Console.Error.WriteLine("shim: or raise the limit with `max_depth = N` in the shim config or `SHIM_MAX_DEPTH=N` (0 disables)");
+				return RecursionLimitExitCode;
+			}
 
 			var si = new STARTUPINFO();
 			var pi = new PROCESS_INFORMATION();
@@ -206,6 +233,16 @@ namespace shim
 				Console.WriteLine("  --shimgen-gui                         treat the target as a GUI app (exit immediately, unless overridden by --shimgen-waitforexit)");
 				Console.WriteLine("  --shimgen-usetargetworkingdirectory   run the target with its own directory as the working directory");
 				Console.WriteLine("  --shimgen-noop                        show what would be run, without actually running the target");
+				Console.WriteLine();
+				Console.WriteLine("Shim Configuration (`NAME.shim` sidecar or embedded via `shimgen --embed`):");
+				Console.WriteLine("  path = <target>                       target executable (relative paths are relative to the shim)");
+				Console.WriteLine("  args = <args>                         arguments inserted before any passed-through arguments");
+				Console.WriteLine("  max_depth = <N>                       recursion limit for this shim (default " + DefaultMaxDepth + "; 0 disables)");
+				Console.WriteLine();
+				Console.WriteLine("Environment:");
+				Console.WriteLine("  SHIM_MAX_DEPTH = <N>                  default recursion limit for all shims (overridden by `max_depth`)");
+				Console.WriteLine("  " + guardVariable + "         this shim's current nesting depth (managed by the shim)");
+				Console.WriteLine("    (name suffix == first 8 hex digits of SHA-256 of the lowercased full shim path, UTF-8 encoded)");
 				return 0;
 			}
 
@@ -233,6 +270,8 @@ namespace shim
 				foreach (DictionaryEntry envVar in Environment.GetEnvironmentVariables())
 				{
 					string key = (string)envVar.Key;
+					if (key.StartsWith(GuardVariablePrefix, StringComparison.OrdinalIgnoreCase)) continue; // recursion guard counters must survive
+					if (string.Equals(key, "SHIM_MAX_DEPTH", StringComparison.OrdinalIgnoreCase)) continue; // ... as must the (user-set) recursion limit
 					if (key.StartsWith("SHIM_"))
 					{
 						if (shimTargetIsMine || key == "SHIM_EXEC") continue;
@@ -275,12 +314,16 @@ namespace shim
 				Console.WriteLine("shim: target command    : " + cmd);
 				Console.WriteLine("shim: working directory  : " + (targetWorkingDirectory ?? "(inherited)"));
 				Console.WriteLine("shim: wait for exit      : " + waitForExit);
+				Console.WriteLine("shim: recursion guard    : " + guardVariable + " = " + depth + " (max " + (maxDepth > 0 ? maxDepth.ToString() : "disabled") + ")");
 			}
 
 			if (shimgenNoop)
 			{
 				return 0;
 			}
+
+			// record this shim's nesting depth for the target (and its descendants)
+			Environment.SetEnvironmentVariable(guardVariable, depth.ToString());
 
 			// setup "ignore" response for Ctrl-C and other signals (to allow unalloyed handling by shim target)
 			// ref: [Console Control Handlers](https://docs.microsoft.com/en-us/windows/console/console-control-handlers)
@@ -355,6 +398,29 @@ namespace shim
 				}
 			}
 			return config;
+		}
+
+		// per-shim recursion guard variable name: `SHIM_DEPTH_<name>_<HASH>`
+		// * <name> == shim file name without extension, with any character outside `[A-Za-z0-9_]` replaced by `_`
+		// * <HASH> == first 8 hex digits (uppercase) of SHA-256( UTF-8( lowercase( full shim path ) ) ), no trailing newline
+		// * reproducible with common tools (env var names are case-insensitive on Windows, so hex case doesn't matter);
+		//   any EOL (CR/LF) must be removed before hashing (`echo` adds one), so each example strips it:
+		//   PowerShell: `$p='C:\path\to\shim.exe'.TrimEnd("`r","`n").ToLowerInvariant(); (Get-FileHash -Algorithm SHA256 -InputStream ([IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($p)))).Hash.Substring(0,8)`
+		//   POSIX     : `echo 'C:\path\to\shim.exe' | tr -d '\r\n' | tr 'A-Z' 'a-z' | sha256sum | cut -c1-8`
+		//   CMD       : `echo "C:\path\to\shim.exe"| tr -d "\042\r\n" | tr A-Z a-z | sha256sum | cut -c1-8` (requires coreutils; `echo` keeps the quotes, so `tr` also deletes them (`\042` == `"`); no space before `|`)
+		//   NOTE: `tr A-Z a-z` lowercases ASCII only; paths with non-ASCII uppercase letters need the PowerShell version
+		static string GuardVariableName(string name, string exePath)
+		{
+			var safeName = Regex.Replace(name ?? "", @"[^A-Za-z0-9_]", "_");
+			var fullPath = Path.GetFullPath(exePath).ToLowerInvariant();
+			byte[] digest;
+			using (var sha = System.Security.Cryptography.SHA256.Create())
+			{
+				digest = sha.ComputeHash(Encoding.UTF8.GetBytes(fullPath));
+			}
+			var hash = new StringBuilder(8);
+			for (var i = 0; i < 4; i++) hash.Append(digest[i].ToString("X2"));
+			return GuardVariablePrefix + safeName + "_" + hash.ToString();
 		}
 
 		// reads the SHIM_CONFIG resource embedded in this executable (by `shimgen --embed`); returns null if absent
