@@ -159,6 +159,7 @@ namespace shim
 			var config = ParseConfig(configText);
 			var pathOfTarget = Path.Combine(dir, Get(config, "path")).Trim();
 			var additionalTargetArgs = Get(config, "args");
+			var envEntries = ParseEnvEntries(configText);
 
 			// recursion guard (per shim); max depth precedence: config `max_depth` > env `SHIM_MAX_DEPTH` > default
 			// * a max depth of 0 (or less) disables the guard
@@ -237,6 +238,8 @@ namespace shim
 				Console.WriteLine("Shim Configuration (`NAME.shim` sidecar or embedded via `shimgen --embed`):");
 				Console.WriteLine("  path = <target>                       target executable (relative paths are relative to the shim)");
 				Console.WriteLine("  args = <args>                         arguments inserted before any passed-through arguments");
+				Console.WriteLine("  env.NAME = <value>                    set NAME for the target (applied in order; %VAR% references expand)");
+				Console.WriteLine("  env.NAME =                            clear NAME for the target (an empty value removes the variable)");
 				Console.WriteLine("  max_depth = <N>                       recursion limit for this shim (default " + DefaultMaxDepth + "; 0 disables)");
 				Console.WriteLine();
 				Console.WriteLine("Environment:");
@@ -315,11 +318,24 @@ namespace shim
 				Console.WriteLine("shim: working directory  : " + (targetWorkingDirectory ?? "(inherited)"));
 				Console.WriteLine("shim: wait for exit      : " + waitForExit);
 				Console.WriteLine("shim: recursion guard    : " + guardVariable + " = " + depth + " (max " + (maxDepth > 0 ? maxDepth.ToString() : "disabled") + ")");
+				foreach (var entry in envEntries)
+				{
+					if (string.IsNullOrEmpty(entry.Value)) Console.WriteLine("shim: env clear          : " + entry.Key);
+					else Console.WriteLine("shim: env set            : " + entry.Key + " = " + entry.Value);
+				}
 			}
 
 			if (shimgenNoop)
 			{
 				return 0;
+			}
+
+			// apply configured environment changes (in config order, so later entries may reference earlier ones)
+			// * set/clear happens in this process; the target inherits it (`lpEnvironment: IntPtr.Zero`)
+			foreach (var entry in envEntries)
+			{
+				var value = string.IsNullOrEmpty(entry.Value) ? null : Environment.ExpandEnvironmentVariables(entry.Value);
+				Environment.SetEnvironmentVariable(entry.Key, string.IsNullOrEmpty(value) ? null : value);
 			}
 
 			// record this shim's nesting depth for the target (and its descendants)
@@ -398,6 +414,25 @@ namespace shim
 				}
 			}
 			return config;
+		}
+
+		// parses `env.NAME = value` config lines, preserving order and NAME case (an empty value means "clear")
+		static List<KeyValuePair<string, string>> ParseEnvEntries(string text)
+		{
+			var entries = new List<KeyValuePair<string, string>>();
+			using (var reader = new StringReader(text))
+			{
+				string line;
+				while ((line = reader.ReadLine()) != null)
+				{
+					var m = Regex.Match(line, @"^\s*env\.([^=\s]+)\s*=(.*)$", RegexOptions.IgnoreCase);
+					if (m.Success)
+					{
+						entries.Add(new KeyValuePair<string, string>(m.Groups[1].Value, m.Groups[2].Value.Trim()));
+					}
+				}
+			}
+			return entries;
 		}
 
 		// per-shim recursion guard variable name: `SHIM_DEPTH_<name>_<HASH>`
