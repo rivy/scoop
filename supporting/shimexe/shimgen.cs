@@ -36,17 +36,59 @@ namespace shimgen
 
 		const string TemplateResourceName = "shim.exe"; // must match the `csc /resource:` identifier in build.ps1
 
+		// options that take a value
+		static readonly string[] ValueOptions = { "--output", "-o", "--path", "-p", "--args", "-a", "--template", "--exclude", "-x", "--env", "-e", "--max-depth" };
+
+		static void WriteUsage()
+		{
+			Console.Error.WriteLine("usage: shimgen [OPTIONS] TARGET [SHIM_NAME]   (like `ln TARGET LINK_NAME`)");
+			Console.Error.WriteLine("  TARGET             target executable; a bare name (no `\\`, `/`, or `:`; eg, `jq`) is found on PATH (`.exe`/`.com`; must match exactly once),");
+			Console.Error.WriteLine("                     o/w the path is relative to the current directory (use `.\\name.exe` for a file there)");
+			Console.Error.WriteLine("  SHIM_NAME          shim to create; if missing, the TARGET base name in the current directory; if a directory (or ending in `\\`),");
+			Console.Error.WriteLine("                     the TARGET base name in that directory; without an executable (PATHEXT) extension, TARGET's extension is added");
+			Console.Error.WriteLine("                     (`.exe`, unless TARGET is a `.com`)");
+			Console.Error.WriteLine("OPTIONS");
+			Console.Error.WriteLine("  --path <target>    alternative to the TARGET argument");
+			Console.Error.WriteLine("  --output <shim>    alternative to the SHIM_NAME argument");
+			Console.Error.WriteLine("  --exclude <dir>    skip <dir> when finding a bare-name target on PATH (repeatable; the shim's own directory is always skipped)");
+			Console.Error.WriteLine("  --relative         store the target path relative to the shim's directory (default: absolute)");
+			Console.Error.WriteLine("  --args \"<args>\"    arguments inserted before any passed-through arguments");
+			Console.Error.WriteLine("  --env NAME=VALUE   set NAME for the target (repeatable; %VAR% references expand at run time); `NAME=` clears NAME");
+			Console.Error.WriteLine("  --max-depth N      per-shim recursion limit (default 8; 0 disables)");
+			Console.Error.WriteLine("  --embed            embed the config in the shim (default: sidecar `SHIM_NAME.shim` file)");
+			Console.Error.WriteLine("  --template <exe>   shim template (default: the `shim.exe` embedded in shimgen)");
+			Console.Error.WriteLine("  --noop             show the resolved shim, target, and configuration, without writing anything");
+		}
+
 		static int Main(string[] args)
 		{
 			string output = null, path = null, targetArgs = null, template = null, maxDepth = null;
-			bool embed = false, relative = false, noop = false;
+			bool embed = false, relative = false, noop = false, optionsDone = false;
 			var envLines = new System.Collections.Generic.List<string>();
 			var excludeDirs = new System.Collections.Generic.List<string>();
+			var positional = new System.Collections.Generic.List<string>();
 
 			for (var i = 0; i < args.Length; i++)
 			{
+				if (optionsDone || !args[i].StartsWith("-") || args[i] == "-")
+				{
+					positional.Add(args[i]);
+					continue;
+				}
+				if (i + 1 >= args.Length && Array.IndexOf(ValueOptions, args[i]) >= 0)
+				{
+					Console.Error.WriteLine("shimgen: ERR!: missing value for " + args[i]);
+					return 1;
+				}
 				switch (args[i])
 				{
+					case "--":
+						optionsDone = true;
+						break;
+					case "--help":
+					case "-h":
+						WriteUsage();
+						return 0;
 					case "--output":
 					case "-o":
 						output = args[++i];
@@ -108,27 +150,58 @@ namespace shimgen
 				}
 			}
 
-			if (string.IsNullOrEmpty(output) || string.IsNullOrEmpty(path))
+			// TARGET [SHIM_NAME] (positional), or the equivalent `--path`/`--output` options
+			if (positional.Count > 2)
 			{
-				Console.Error.WriteLine("usage: shimgen --output <shim.exe> --path <target> [--exclude <dir>]... [--relative] [--args \"<extra args>\"] [--env NAME=VALUE]... [--max-depth <N>] [--embed] [--template <template-shim.exe>] [--noop]");
-				Console.Error.WriteLine("  --path <target>    target executable; a bare name (no `\\`, `/`, or `:`; eg, `jq`) is found on PATH (`.exe`/`.com`; must match exactly once),");
-				Console.Error.WriteLine("                     o/w the path is relative to the current directory (use `.\\name.exe` for a file there)");
-				Console.Error.WriteLine("  --exclude <dir>    skip <dir> when finding a bare-name target on PATH (repeatable; the shim's own directory is always skipped)");
-				Console.Error.WriteLine("  --relative         store the target path relative to the shim's directory (default: absolute)");
-				Console.Error.WriteLine("  --env NAME=VALUE   set NAME for the target (repeatable; %VAR% references expand at run time); `NAME=` clears NAME");
-				Console.Error.WriteLine("  --max-depth N      per-shim recursion limit (default 8; 0 disables)");
-				Console.Error.WriteLine("  --noop             show the resolved target and shim configuration, without writing anything");
+				Console.Error.WriteLine("shimgen: ERR!: too many arguments (expected TARGET [SHIM_NAME]): " + string.Join(" ", positional.ToArray()));
+				return 1;
+			}
+			if (positional.Count >= 1)
+			{
+				if (path != null) { Console.Error.WriteLine("shimgen: ERR!: TARGET given both as an argument and with `--path`"); return 1; }
+				path = positional[0];
+			}
+			if (positional.Count == 2)
+			{
+				if (output != null) { Console.Error.WriteLine("shimgen: ERR!: SHIM_NAME given both as an argument and with `--output`"); return 1; }
+				output = positional[1];
+			}
+			if (string.IsNullOrEmpty(path))
+			{
+				WriteUsage();
+				return 1;
+			}
+
+			// shim directory (and name, if given), like `ln`: missing => current directory; existing directory
+			// (or trailing separator) => that directory; o/w a file path (name completed after target resolution)
+			string outputDir, outputName = null;
+			if (string.IsNullOrEmpty(output))
+			{
+				outputDir = Directory.GetCurrentDirectory();
+			}
+			else if (Directory.Exists(output) || output.EndsWith("\\") || output.EndsWith("/"))
+			{
+				outputDir = Path.GetFullPath(output);
+			}
+			else
+			{
+				var outputGiven = Path.GetFullPath(output);
+				outputDir = Path.GetDirectoryName(outputGiven);
+				outputName = Path.GetFileName(outputGiven);
+			}
+			outputDir = NormalizeDir(outputDir);
+			if (!Directory.Exists(outputDir))
+			{
+				Console.Error.WriteLine("shimgen: ERR!: shim directory doesn't exist: " + outputDir);
 				return 1;
 			}
 
 			// resolve the target to a full path
-			var outputFull = Path.GetFullPath(output);
-			var outputDir = Path.GetDirectoryName(outputFull);
 			string targetFull;
 			if (IsBareName(path))
 			{
 				excludeDirs.Add(outputDir);
-				var matches = FindAllOnPath(path, excludeDirs, outputFull);
+				var matches = FindAllOnPath(path, excludeDirs);
 				if (matches.Count == 0)
 				{
 					Console.Error.WriteLine("shimgen: ERR!: couldn't find '" + path + "' on PATH (excluding: " + string.Join("; ", excludeDirs.ToArray()) + ")");
@@ -151,6 +224,27 @@ namespace shimgen
 					Console.Error.WriteLine("shimgen: WARN: target doesn't (yet) exist: " + targetFull);
 				}
 			}
+
+			// complete the shim name: the TARGET base name if none given; add TARGET's extension if the name has no
+			// executable (PATHEXT) extension (so `python3.12` => `python3.12.exe`); the shim is always a PE executable,
+			// so only `.exe`/`.com` are inherited (eg, a `.cmd` TARGET gets a `.exe` shim)
+			var targetExtGiven = Path.GetExtension(targetFull);
+			var inheritedExt = (targetExtGiven.ToLowerInvariant() == ".exe" || targetExtGiven.ToLowerInvariant() == ".com") ? targetExtGiven : ".exe";
+			if (outputName == null)
+			{
+				outputName = Path.GetFileNameWithoutExtension(targetFull) + inheritedExt;
+			}
+			else if (!HasExecutableExtension(outputName))
+			{
+				outputName += inheritedExt;
+			}
+			var outputFull = Path.Combine(outputDir, outputName);
+			var outputExt = Path.GetExtension(outputFull).ToLowerInvariant();
+			if (outputExt != ".exe" && outputExt != ".com")
+			{
+				Console.Error.WriteLine("shimgen: WARN: shim name doesn't end in `.exe`/`.com`, so it may not run as a program: " + outputFull);
+			}
+
 			if (string.Equals(targetFull, outputFull, StringComparison.OrdinalIgnoreCase))
 			{
 				Console.Error.WriteLine("shimgen: ERR!: target is the shim itself: " + targetFull);
@@ -229,17 +323,15 @@ namespace shimgen
 
 			// write/overwrite the template shim exe to the output path (also covers "modify": re-running
 			// shimgen against an existing --output replaces its binary and rewrites/re-embeds its config)
-			File.WriteAllBytes(output, templateBytes);
+			File.WriteAllBytes(outputFull, templateBytes);
 
 			if (embed)
 			{
-				EmbedConfig(output, configText);
+				EmbedConfig(outputFull, configText);
 			}
 			else
 			{
-				var sidecarPath = Path.Combine(
-						Path.GetDirectoryName(output),
-						Path.GetFileNameWithoutExtension(output) + ".shim");
+				var sidecarPath = Path.Combine(outputDir, Path.GetFileNameWithoutExtension(outputFull) + ".shim");
 				File.WriteAllText(sidecarPath, configText);
 			}
 
@@ -253,10 +345,24 @@ namespace shimgen
 			return path.IndexOfAny(new[] { '\\', '/', ':' }) < 0;
 		}
 
+		// does `name` end in an executable extension (one listed in PATHEXT)?
+		static bool HasExecutableExtension(string name)
+		{
+			var ext = Path.GetExtension(name);
+			if (string.IsNullOrEmpty(ext)) return false;
+			var pathExt = Environment.GetEnvironmentVariable("PATHEXT");
+			if (string.IsNullOrEmpty(pathExt)) pathExt = ".COM;.EXE;.BAT;.CMD";
+			foreach (var e in pathExt.Split(';'))
+			{
+				if (string.Equals(e.Trim(), ext, StringComparison.OrdinalIgnoreCase)) return true;
+			}
+			return false;
+		}
+
 		// finds *all* matches for `name` in the PATH directories (in PATH order, without duplicates), skipping
-		// `excludeDirs` and the shim itself; without an extension, tries `.com` then `.exe` (the only types
-		// CreateProcess runs directly); the current directory is intentionally *not* searched
-		static System.Collections.Generic.List<string> FindAllOnPath(string name, System.Collections.Generic.List<string> excludeDirs, string shimFull)
+		// `excludeDirs` (which includes the shim's own directory); without an extension, tries `.com` then `.exe`
+		// (the only types CreateProcess runs directly); the current directory is intentionally *not* searched
+		static System.Collections.Generic.List<string> FindAllOnPath(string name, System.Collections.Generic.List<string> excludeDirs)
 		{
 			var matches = new System.Collections.Generic.List<string>();
 			var seen = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -274,7 +380,7 @@ namespace shimgen
 				foreach (var candidate in candidates)
 				{
 					var full = Path.Combine(dir, candidate);
-					if (File.Exists(full) && !string.Equals(full, shimFull, StringComparison.OrdinalIgnoreCase) && seen.Add(full)) matches.Add(full);
+					if (File.Exists(full) && seen.Add(full)) matches.Add(full);
 				}
 			}
 			return matches;
