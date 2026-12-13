@@ -38,8 +38,9 @@ namespace shimgen
 
 		static int Main(string[] args)
 		{
-			string output = null, path = null, targetArgs = null, template = null;
+			string output = null, path = null, targetArgs = null, template = null, maxDepth = null;
 			bool embed = false;
+			var envLines = new System.Collections.Generic.List<string>();
 
 			for (var i = 0; i < args.Length; i++)
 			{
@@ -63,6 +64,33 @@ namespace shimgen
 					case "--embed":
 						embed = true;
 						break;
+					case "--env":
+					case "-e":
+						{
+							// `NAME=VALUE` sets; `NAME=` or `NAME` clears (repeatable; applied by the shim in order)
+							var spec = args[++i];
+							var eq = spec.IndexOf('=');
+							var envName = (eq < 0 ? spec : spec.Substring(0, eq)).Trim();
+							var envValue = eq < 0 ? "" : spec.Substring(eq + 1).Trim();
+							if (envName.Length == 0 || envName.IndexOfAny(new[] { ' ', '\t' }) >= 0)
+							{
+								Console.Error.WriteLine("Invalid --env specification: " + spec);
+								return 1;
+							}
+							envLines.Add("env." + envName + " = " + envValue);
+						}
+						break;
+					case "--max-depth":
+						{
+							maxDepth = args[++i];
+							int parsed;
+							if (!int.TryParse(maxDepth, out parsed))
+							{
+								Console.Error.WriteLine("Invalid --max-depth value: " + maxDepth);
+								return 1;
+							}
+						}
+						break;
 					default:
 						Console.Error.WriteLine("Unrecognized argument: " + args[i]);
 						return 1;
@@ -71,7 +99,9 @@ namespace shimgen
 
 			if (string.IsNullOrEmpty(output) || string.IsNullOrEmpty(path))
 			{
-				Console.Error.WriteLine("usage: shimgen --output <shim.exe> --path <target.exe> [--args \"<extra args>\"] [--embed] [--template <template-shim.exe>]");
+				Console.Error.WriteLine("usage: shimgen --output <shim.exe> --path <target.exe> [--args \"<extra args>\"] [--env NAME=VALUE]... [--max-depth <N>] [--embed] [--template <template-shim.exe>]");
+				Console.Error.WriteLine("  --env NAME=VALUE   set NAME for the target (repeatable; %VAR% references expand at run time); `NAME=` clears NAME");
+				Console.Error.WriteLine("  --max-depth N      per-shim recursion limit (default 8; 0 disables)");
 				return 1;
 			}
 
@@ -111,6 +141,14 @@ namespace shimgen
 			if (!string.IsNullOrEmpty(targetArgs))
 			{
 				configText += "args = " + targetArgs + "\r\n";
+			}
+			if (!string.IsNullOrEmpty(maxDepth))
+			{
+				configText += "max_depth = " + maxDepth.Trim() + "\r\n";
+			}
+			foreach (var envLine in envLines)
+			{
+				configText += envLine + "\r\n";
 			}
 
 			if (embed)
