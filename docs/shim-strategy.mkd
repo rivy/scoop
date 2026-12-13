@@ -37,7 +37,7 @@ Every path is relative to the shims directory (`resolve-path -relative`), which 
 ### Configuration
 
 1. If the executable contains an `RT_RCDATA` resource named `SHIM_CONFIG` (written by `shimgen --embed`), that is the config.
-2. Otherwise read the sidecar `<exe-basename>.shim` next to the executable. If it's missing, print `Couldn't find <name>.shim in <dir>` and exit 1.
+2. Otherwise read the sidecar `<exe-basename>.shim` next to the executable. If it's missing, print `Couldn't find <name>.shim in <dir>` and exit 1 (`--shimgen-help` still works, and reports the missing config). A config without `path` prints `shim: ERR!: no ``path`` in the shim config (<source>)` and exits 1.
 3. Format: one `key = value` per line; keys are case-insensitive; values are trimmed.
    * `path`: target; resolved with `Path.Combine(<shim dir>, path)`, so relative and absolute paths both work.
    * `args`: fixed arguments placed before the caller's arguments.
@@ -47,7 +47,7 @@ Every path is relative to the shims directory (`resolve-path -relative`), which 
 ### Command line construction
 
 * The process command line (`Environment.CommandLine`) is tokenized with a regex that respects double-quoted spans (unbalanced quotes allowed at end of line). Token 0 is `argv0`.
-* The pass-through text is the **raw remainder** of the original command line, starting at token 1. Recognized `--shimgen-*` tokens are cut out of that text by position (working backwards so the offsets stay valid). Nothing else is re-quoted.
+* The pass-through text is the **raw remainder** of the original command line, starting at token 1. Recognized `--shimgen-*` and `--shim-*` tokens are cut out of that text by position (working backwards so the offsets stay valid). Nothing else is re-quoted.
 * The final command is `"<target>" [<args>] [<pass-through>]`.
 
 ### Process handling
@@ -91,26 +91,26 @@ A shim whose target is found by name can be found again by something it launches
 
 ### `--shimgen-*` flags (Chocolatey-compatible names)
 
-These are consumed by the shim and never reach the target:
+These are consumed by the shim and never reach the target. Each also has a shorter `--shim-*` spelling (`--shim-help`, `--shim-dry-run`, ...):
 
 | Flag | Effect |
 | --- | --- |
-| `--shimgen-help` | print shim help (including the config keys and this shim's `SHIM_DEPTH_*` name), exit 0 |
-| `--shimgen-log` | print target command, working directory, wait mode, recursion guard, and environment changes, then run |
-| `--shimgen-noop` | print the same information, do not run |
+| `--shimgen-help` | print usage, the shim options, this shim's actual config (and its source), the resolved target and recursion state, the config keys, and the variables (including this shim's `SHIM_DEPTH_*` name); exit 0 |
+| `--shimgen-log` | print target command, working directory, wait mode, config source, recursion limit, environment changes (expanded), and every `SHIM_*` variable the target will get, then run |
+| `--shimgen-noop`, `--shimgen-dry-run` | print the same information, do not run |
 | `--shimgen-gui` | do not wait (GUI-style) |
 | `--shimgen-exit` | do not wait |
 | `--shimgen-waitforexit` | always wait (overrides the two above) |
 | `--shimgen-usetargetworkingdirectory` | run in the target's own directory |
 
-Flags are matched case-insensitively and must appear as standalone tokens. A target that legitimately needs a literal `--shimgen-*` argument cannot receive it through the shim.
+Flags are matched case-insensitively and must appear as standalone tokens, anywhere on the command line (including after `--`). A target that legitimately needs a literal `--shimgen-*` or `--shim-*` argument cannot receive it through the shim. The shorter spelling makes such a clash a little more likely.
 
 ## `shimgen.exe` (`shimgen.cs`)
 
 ```text
 shimgen [OPTIONS] TARGET [SHIM_NAME]
   OPTIONS: [--exclude <dir>]... [--relative] [--args "<extra args>"] [--env NAME=VALUE]... [--max-depth <N>]
-           [--description <text> | --target-description] [--embed] [--template <shim.exe>] [--noop]
+           [--description <text> | --description-from-target] [--embed] [--template <shim.exe>] [--noop | --dry-run]
   (`--path <target>` and `--output <shim>` are equivalent to TARGET and SHIM_NAME)
 ```
 
@@ -119,15 +119,15 @@ shimgen [OPTIONS] TARGET [SHIM_NAME]
   * `SHIM_NAME`: if missing, the TARGET base name in the current directory; if an existing directory (or ending in `\`), the TARGET base name in that directory. A name without an executable (PATHEXT) extension gets TARGET's (`python3.12` becomes `python3.12.exe`). The shim is always a PE executable, so only `.exe`/`.com` are inherited; a `.cmd` TARGET gets a `.exe` shim.
 * The target path is stored as an absolute path; `--relative` stores it relative to the shim's directory (falling back to absolute on another drive). Relative paths are computed by path segments, not `System.Uri`, which mangles `#` and `%`.
 * Errors: TARGET not found on PATH, ambiguous, or the shim itself; a missing shim directory. Warnings: a missing, non-`.exe`/`.com`, or shim-like (sidecar `.shim`) TARGET.
-* `--env NAME=VALUE` and `--max-depth N` write the `env.NAME` and `max_depth` config keys. `--noop` prints the shim, target, description, and config without writing anything.
+* `--env NAME=VALUE` and `--max-depth N` write the `env.NAME` and `max_depth` config keys. `--noop` (or `--dry-run`) prints the shim, target, description, and config without writing anything. Usage errors print one line and `Try ``shimgen --help```, like `ln`; `--help` prints to stdout.
 * The `shim.exe` template is **embedded in `shimgen.exe`** as a managed resource named `shim.exe` (`csc /resource:shim.exe`), so no separate template file is needed. `--template` overrides it; a sibling `shim.exe` is the development fallback.
 * It writes the template to the shim path and then either:
   * writes the sidecar `<name>.shim` (default; the same format `lib/core.ps1` writes), or
   * `--embed`: writes the config into the output's `SHIM_CONFIG` `RT_RCDATA` resource (`BeginUpdateResource`/`UpdateResource`/`EndUpdateResource`). The result is a **single-file shim**.
-* File description: by default the shim keeps the template's (``SHIM [see `--shimgen-help`]``). `--description <text>` sets it, and `--target-description` uses TARGET's description (or file name) with `` (via SHIM [see `--shimgen-help`])`` appended; either rewrites the shim's `RT_VERSION` resource, keeping the template's other values. This is opt-in because copying another program's description onto a different, unsigned executable is a known malware disguise: Microsoft Defender blocked a development build that did it by default (`Behavior:Win32/DefenseEvasion.A!ml`).
+* File description: by default the shim keeps the template's (``SHIM [see `--shimgen-help`]``). `--description <text>` sets it, and `--description-from-target` uses TARGET's description (or file name) with `` (via SHIM [see `--shimgen-help`])`` appended; either rewrites the shim's `RT_VERSION` resource, keeping the template's other values. This is opt-in because copying another program's description onto a different, unsigned executable is a known malware disguise: Microsoft Defender blocked a development build that did it by default (`Behavior:Win32/DefenseEvasion.A!ml`).
 * Re-running against an existing shim replaces the binary and rewrites the config (the "modify" use case).
 * Status: `lib/core.ps1` doesn't call `shimgen` yet; Scoop still copies `shim.exe` and writes `.shim` itself. `shimgen` is a standalone tool for now.
-* Note: `--embed`, `--description`, and `--target-description` change the PE, so any Authenticode signature on the template becomes invalid.
+* Note: `--embed`, `--description`, and `--description-from-target` change the PE, so any Authenticode signature on the template becomes invalid.
 
 ## Build
 
@@ -205,7 +205,7 @@ Tests used the committed `supporting/shimexe/shim.exe` in a scratch directory.
    * The comment says `SHIM_ARGS` passes through when "is mine", but `SHIM_ARGS` is then overwritten with the current pass-through text.
    * `GetWords` has a ToDO to adopt more robust word splitting.
 
-6. **A `.shim` without a `path` line crashes the shim** (found 2026-11-29 by `.agents/tools/shim-matrix.ps1`). An empty config, or one with only `args = ...`, reaches `Path.Combine(dir, null)` and dies with an unhandled exception (exit code `-532462766`) instead of a clear message. **Fix:** after parsing, if `path` is missing or empty, print `<name>.shim: missing 'path'` to stderr and return 1. (A truly *missing* `.shim` is handled correctly: message, exit 1.)
+6. **Fixed 2026-12-13:** the shim now prints `shim: ERR!: no ``path`` in the shim config (<source>)` and exits 1. **A `.shim` without a `path` line crashed the shim** (found 2026-11-29 by `.agents/tools/shim-matrix.ps1`). An empty config, or one with only `args = ...`, reaches `Path.Combine(dir, null)` and dies with an unhandled exception (exit code `-532462766`) instead of a clear message. **Fix:** after parsing, if `path` is missing or empty, print `<name>.shim: missing 'path'` to stderr and return 1. (A truly *missing* `.shim` is handled correctly: message, exit 1.)
 
 Re-check all findings with `.agents/tools/shim-matrix.ps1`. It reports documented, still-open issues as `KNOWN`, and `FIXED?` once one starts behaving as desired.
 
