@@ -111,7 +111,7 @@ namespace shimgen
 			if (string.IsNullOrEmpty(output) || string.IsNullOrEmpty(path))
 			{
 				Console.Error.WriteLine("usage: shimgen --output <shim.exe> --path <target> [--exclude <dir>]... [--relative] [--args \"<extra args>\"] [--env NAME=VALUE]... [--max-depth <N>] [--embed] [--template <template-shim.exe>] [--noop]");
-				Console.Error.WriteLine("  --path <target>    target executable; a bare name (no `\\`, `/`, or `:`; eg, `jq`) is found on PATH (`.exe`/`.com`),");
+				Console.Error.WriteLine("  --path <target>    target executable; a bare name (no `\\`, `/`, or `:`; eg, `jq`) is found on PATH (`.exe`/`.com`; must match exactly once),");
 				Console.Error.WriteLine("                     o/w the path is relative to the current directory (use `.\\name.exe` for a file there)");
 				Console.Error.WriteLine("  --exclude <dir>    skip <dir> when finding a bare-name target on PATH (repeatable; the shim's own directory is always skipped)");
 				Console.Error.WriteLine("  --relative         store the target path relative to the shim's directory (default: absolute)");
@@ -128,12 +128,20 @@ namespace shimgen
 			if (IsBareName(path))
 			{
 				excludeDirs.Add(outputDir);
-				targetFull = FindOnPath(path, excludeDirs, outputFull);
-				if (targetFull == null)
+				var matches = FindAllOnPath(path, excludeDirs, outputFull);
+				if (matches.Count == 0)
 				{
 					Console.Error.WriteLine("shimgen: ERR!: couldn't find '" + path + "' on PATH (excluding: " + string.Join("; ", excludeDirs.ToArray()) + ")");
 					return 1;
 				}
+				if (matches.Count > 1)
+				{
+					Console.Error.WriteLine("shimgen: ERR!: '" + path + "' is ambiguous; found " + matches.Count + " matches on PATH (in PATH order):");
+					foreach (var match in matches) Console.Error.WriteLine("shimgen:   " + match);
+					Console.Error.WriteLine("shimgen: use `--exclude <dir>` to skip directories, or give the target as a full path");
+					return 1;
+				}
+				targetFull = matches[0];
 			}
 			else
 			{
@@ -245,11 +253,13 @@ namespace shimgen
 			return path.IndexOfAny(new[] { '\\', '/', ':' }) < 0;
 		}
 
-		// finds `name` in the PATH directories (in order), skipping `excludeDirs` and the shim itself;
-		// without an extension, tries `.com` then `.exe` (the only types CreateProcess runs directly);
-		// the current directory is intentionally *not* searched
-		static string FindOnPath(string name, System.Collections.Generic.List<string> excludeDirs, string shimFull)
+		// finds *all* matches for `name` in the PATH directories (in PATH order, without duplicates), skipping
+		// `excludeDirs` and the shim itself; without an extension, tries `.com` then `.exe` (the only types
+		// CreateProcess runs directly); the current directory is intentionally *not* searched
+		static System.Collections.Generic.List<string> FindAllOnPath(string name, System.Collections.Generic.List<string> excludeDirs, string shimFull)
 		{
+			var matches = new System.Collections.Generic.List<string>();
+			var seen = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
 			var excluded = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
 			foreach (var d in excludeDirs)
 			{
@@ -264,10 +274,10 @@ namespace shimgen
 				foreach (var candidate in candidates)
 				{
 					var full = Path.Combine(dir, candidate);
-					if (File.Exists(full) && !string.Equals(full, shimFull, StringComparison.OrdinalIgnoreCase)) return full;
+					if (File.Exists(full) && !string.Equals(full, shimFull, StringComparison.OrdinalIgnoreCase) && seen.Add(full)) matches.Add(full);
 				}
 			}
-			return null;
+			return matches;
 		}
 
 		// full path without a trailing separator (null for empty/invalid entries)
