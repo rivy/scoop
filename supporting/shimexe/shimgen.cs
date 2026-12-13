@@ -64,10 +64,11 @@ namespace shimgen
 			Console.Error.WriteLine("  --env NAME=VALUE   set NAME for the target (repeatable; %VAR% references expand at run time); `NAME=` clears NAME");
 			Console.Error.WriteLine("  --max-depth N      per-shim recursion limit (default 8; 0 disables)");
 			Console.Error.WriteLine("  --description <s>  set the shim's file description (default: the template's, unchanged)");
-			Console.Error.WriteLine("  --target-description  set the shim's file description to TARGET's (or its file name) + \"" + DescriptionSuffix + "\"");
+			Console.Error.WriteLine("  --description-from-target  set the shim's file description to TARGET's (or its file name) + \"" + DescriptionSuffix + "\"");
 			Console.Error.WriteLine("  --embed            embed the config in the shim (default: sidecar `SHIM_NAME.shim` file)");
 			Console.Error.WriteLine("  --template <exe>   shim template (default: the `shim.exe` embedded in shimgen)");
 			Console.Error.WriteLine("  --noop             show the resolved shim, target, and configuration, without writing anything");
+			Console.Error.WriteLine("  --dry-run          same as --noop");
 		}
 
 		static int Main(string[] args)
@@ -102,7 +103,7 @@ namespace shimgen
 					case "--description":
 						description = args[++i];
 						break;
-					case "--target-description":
+					case "--description-from-target":
 						targetDescription = true;
 						break;
 					case "--output":
@@ -131,6 +132,7 @@ namespace shimgen
 						excludeDirs.Add(args[++i]);
 						break;
 					case "--noop":
+					case "--dry-run":
 						noop = true;
 						break;
 					case "--env":
@@ -301,11 +303,11 @@ namespace shimgen
 				configText += envLine + "\r\n";
 			}
 
-			// shim file description (opt-in; o/w the template's is kept): `--description <text>`, or with `--target-description`,
+			// shim file description (opt-in; o/w the template's is kept): `--description <text>`, or with `--description-from-target`,
 			// TARGET's file description (or file name) + suffix
 			if (description != null && targetDescription)
 			{
-				Console.Error.WriteLine("shimgen: ERR!: use either `--description` or `--target-description`, not both");
+				Console.Error.WriteLine("shimgen: ERR!: use either `--description` or `--description-from-target`, not both");
 				return 1;
 			}
 			if (targetDescription)
