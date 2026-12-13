@@ -1,0 +1,113 @@
+<!DOCTYPE markdown><meta charset="utf-8" content="text/markdown" lang="en">
+
+# Why Scoop writes a `.ps1` shim next to the `.exe`
+
+As of 2026-12-13. See also: [shim strategy](shim-strategy.mkd).
+
+## Summary
+
+Scoop writes a `.ps1` shim for every app because, in PowerShell, the `.ps1` is the file that runs, and it runs the target without an extra shim process. The `.exe` (or `.cmd`) shim next to it serves everything else: CMD, other programs, and anything that starts processes with `CreateProcess`.
+
+The `.ps1` shim matters most when the target is itself a PowerShell script. The script then runs inside the caller's session: it's about 30–45 times faster to start, its output stays as objects, and changes it makes to the current directory or environment last after it returns. For an `.exe` target the `.ps1` shim only saves a few milliseconds, and the output is text either way.
+
+## What Scoop writes, and which file each shell runs
+
+For each app command, `shim()` in the fork's `lib/core.ps1` always writes `<name>.ps1` first, then a second shim that depends on the target type:
+
+| Target type | Shims written | Used by |
+| --- | --- | --- |
+| any | `name.ps1` | PowerShell |
+| `.exe` | `name.exe` (a copy of `shim.exe`) + `name.shim` config | CMD, other programs, `CreateProcess` |
+| `.bat`, `.cmd` | `name.cmd` | CMD, other programs |
+| `.ps1` | `name.cmd` that starts `powershell -noprofile` | CMD, other programs |
+
+A typical `.ps1` shim (from `scoop\shims\bash.ps1`):
+
+```powershell
+$path = join-path "$($MyInvocation.MyCommand.Path | Split-Path)" "..\apps\git\2.54.0\bin\bash.exe"
+if($myinvocation.expectingInput) { $input | & "$path" @args } else { & "$path" @args }
+```
+
+When both files sit in the same folder, the shells pick differently:
+
+- **PowerShell runs the `.ps1`.** On the test machine, `Get-Command bun` resolves to `scoop\shims\bun.ps1`, although `bun.exe` is in the same folder.
+- **CMD runs the `.exe`.** It tries extensions in PATHEXT order (`.COM;.EXE;.BAT;.CMD;...`), and PATHEXT has no `.ps1`.
+
+So the same command name can run different files depending on the shell.
+
+## In-process: changes that outlast the command
+
+"In-process" means the PowerShell script runs inside your own PowerShell session, not in a new process. Each process has its own current directory and its own copy of the environment variables. A child process starts with a copy of its parent's, and whatever it changes disappears when it exits.
+
+So a PowerShell target run through the `.ps1` shim can change your session, and those changes last after the command returns:
+
+- **Environment variables**, including `PATH`. A tool that "activates" something (adds a folder to `PATH`, sets `JAVA_HOME`, loads a project's variables) only works this way. Scoop itself relies on it: `scoop install` can add a new app's folder to `PATH` in the current session.
+- **The current directory.** A "jump to project" command written in PowerShell can `Set-Location` and leave you there.
+
+The `.ps1` shim calls the target with `&`, which runs it in a child scope of the same session. The process-wide state above carries over, but the target's own variables, functions and aliases don't. Keeping those would need dot-sourcing (`. script.ps1`).
+
+The same target run through an `.exe` or `.cmd` shim starts a new `powershell.exe`, so all of its changes are lost when it exits. From CMD, the fork works around this for Scoop itself: `scoop.cmd` passes environment changes back to the calling CMD session through a pipe file (see [shim strategy](shim-strategy.mkd#scoopcmd-update-safety-and-the-cmd-environment-pipe)).
+
+None of this applies to `.exe` targets. An `.exe` always runs as its own process, whichever shim starts it, so it can't change your session either way.
+
+## Objects or text
+
+A PowerShell script run in-process returns .NET objects, not lines of text. An object keeps its fields and types, so the next command can use them directly:
+
+```powershell
+# with objects: filter and sort on real fields, no text parsing
+scoop-tool list | Where-Object { $_.Updated -lt (Get-Date).AddDays(-30) } | Sort-Object Name
+
+# with text: cut fields out of the printed lines and convert them back yourself
+scoop-tool list | ForEach-Object { ($_ -split '\s+')[2] } ...
+```
+
+(`scoop-tool` is a made-up name for any PowerShell-script command.)
+
+With objects, numbers stay numbers, dates stay dates, and names with spaces stay whole. Column widths and screen wrapping don't matter, and `Format-Table`, `Export-Csv` or `ConvertTo-Json` work as they do with any PowerShell output. Run through a new PowerShell process, the same script's output reaches you as text, formatted the way the console would show it.
+
+An installed `.exe` writes bytes to its output stream no matter how it's started, so PowerShell can only receive lines of text from it. Running it through a `.ps1` shim doesn't change that. For `.exe` targets, the only benefits of the `.ps1` shim are skipping the extra shim process and passing piped input along (`$myinvocation.expectingInput`).
+
+## Measured startup cost
+
+![Bar chart: added startup time per call, by launch path. A .ps1 target in a new pwsh process adds 183.8 ms and in a new powershell.exe 114.1 ms; the fork's .NET shim.exe adds 34.3 ms from CMD and 33.8 ms from PowerShell (27.0 ms before the guard and env changes); the installed native Scoop shim adds 13.0 ms; a .cmd alias adds 12.1 ms from PowerShell and 2.8 ms from CMD; a .ps1 shim adds 4.7 ms.](shim-startup-cost.svg)
+
+The baselines are the target run directly: 8.3 ms from PowerShell, and 19.1 ms from CMD (which includes starting `cmd`). A `.ps1` target run in-process takes 4.1 ms, against 118 ms in a new `powershell.exe` and 188 ms in a new `pwsh`. These are from one machine. Defender's real-time scanning can make the first run of a newly written exe noticeably slower.
+
+<details><summary>Chart data (median of 40 runs, ms)</summary>
+
+| Launch path | From | Median | Added |
+| --- | --- | --- | --- |
+| target exe directly | PowerShell | 8.3 | — |
+| `.ps1` shim → exe | PowerShell | 13.0 | +4.7 |
+| `.cmd` alias → exe | PowerShell | 20.4 | +12.1 |
+| installed Scoop `shim.exe` (native) → exe | PowerShell | 21.3 | +13.0 |
+| fork `shim.exe` (.NET), before guard + env → exe | PowerShell | 35.3 | +27.0 |
+| fork `shim.exe` (.NET) → exe | PowerShell | 42.1 | +33.8 |
+| target exe directly (includes starting `cmd`) | CMD | 19.1 | — |
+| `.cmd` alias → exe | CMD | 21.9 | +2.8 |
+| fork `shim.exe` (.NET) → exe | CMD | 53.4 | +34.3 |
+| `.ps1` target, in-process | PowerShell | 4.1 | — |
+| `.ps1` target in a new `powershell.exe -NoProfile` | PowerShell | 118.2 | +114.1 |
+| `.ps1` target in a new `pwsh -NoProfile` | PowerShell | 187.9 | +183.8 |
+
+Measured 2026-12-13 with pwsh 7.6.1: each case timed with a `Stopwatch` around one call, 40 runs after 2 warm-up runs, target `%SystemRoot%\System32\hostname.exe`, output discarded.
+
+</details>
+
+## Trade-offs of `.ps1` shims
+
+- **Execution policy.** `.ps1` shims are blocked when PowerShell's execution policy is `Restricted`, which is one reason Scoop asks for `RemoteSigned`.
+- **Arguments can arrive differently.** The `.ps1` shim passes `@args` through PowerShell's own argument handling, which re-quotes them. The rules depend on the PowerShell version and `$PSNativeCommandArgumentPassing`. The `.exe` shim passes the caller's raw command line through unchanged, so unusual quoting can reach the target differently from PowerShell than from CMD.
+- **PowerShell only.** CMD, other programs and `CreateProcess` can't run a `.ps1` directly, so the `.exe` or `.cmd` shim is still needed.
+- **It hides an `.exe` of the same name.** In PowerShell, a `name.ps1` in the same folder as `name.exe` (or in a folder earlier on `PATH`) runs instead of it. For a folder of `shimgen` aliases with forced flags or environment settings, PowerShell would skip those settings while CMD still applied them. Keep `.ps1` files with the same names out of that folder.
+
+## ToDO: revisit the fork shim's startup cost
+
+The fork's `shim.exe` adds about 34 ms per call, about 2.5 times the 13 ms of the native shim Scoop has installed on the test machine. Most of it is starting the .NET Framework runtime. The recursion guard and `env.NAME` support added about 7 ms.
+
+- [ ] Re-measure, as described under the chart data above. A small benchmark script in `.agents/tools/` would make this repeatable.
+- [ ] Speed up loading in the current C# code: skip the `env.NAME` parsing when the config has no `env.` lines, build the guard name without a regular expression, and try a cheaper way to create the SHA-256 hasher.
+- [ ] Look for other startup costs: the regular expressions used for command-line splitting and config parsing, and anything else run before `CreateProcess`.
+- [ ] Decide whether a native (non-.NET) shim is worth it, for example C or C++ like the shim Scoop installed on the test machine. Weigh the roughly 20 ms saved per call against the cost of porting and keeping the fork's features: `SHIM_*` variables, `--shimgen-*` flags, embedded config, the recursion guard and `env.NAME` keys.
+- [ ] Consider when it matters: a command typed by hand won't feel 34 ms, but a script or git hook that calls a shim 1,000 times spends about 34 s in the shim alone.

@@ -10,6 +10,7 @@ Notes for this fork of Scoop (`rivy/scoop`, remote `wan`) and its relationship t
 | [Fork status](fork-status.mkd) | remotes, branches, divergence from upstream, how upstream changed, and the inventory of fork features vs. upstream equivalents |
 | [Merge plan](merge-plan.mkd) | strategy (re-port onto upstream, then join histories), open decisions, phases, validation, and risks |
 | [Shim strategy](shim-strategy.mkd) | design of the fork's `shim.exe` / `shimgen.exe` and CMD shims, comparison with upstream, tested compatibility findings, and the preservation plan |
+| [`.ps1` shims](shim-ps1.mkd) | why Scoop writes a `.ps1` shim next to the `.exe`: which file each shell runs, in-process session changes, objects vs. text, measured startup costs, and a ToDO on the fork shim's startup time |
 | [TODO review](todo-review.mkd) | review of [`TODO.mkd`](../TODO.mkd) (download-cache backfill): corrections, gaps, and a simpler implementation route |
 
 Agent-facing instructions (for AI coding agents) live in [`../AGENTS.md`](../AGENTS.md) and [`../.agents/`](../.agents/README.mkd); they link here for background rather than repeating it.

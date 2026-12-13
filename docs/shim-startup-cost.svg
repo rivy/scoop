@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 378" width="760" height="378" role="img" aria-label="Added startup time per call, by launch path" font-family="system-ui, 'Segoe UI', sans-serif" font-size="12">
+  <title>Added startup time per call, by launch path</title>
+  <rect width="760" height="378" fill="#ffffff"/>
+  <text x="0" y="24" font-size="16" fill="#1f1f1f">A new PowerShell process adds 114&#8211;184 ms; the fork's .NET shim adds 34 ms</text>
+  <text x="0" y="46" fill="#5f5f5f">Added time per call vs. running the target directly from the same shell (median of 40 runs, ms)</text>
+  <text x="0" y="66" fill="#5f5f5f">Blue: the fork's shim.exe (pale: before the guard and env changes). The native shim Scoop installed adds 13 ms.</text>
+  <text x="290" y="107" text-anchor="end" fill="#1f1f1f">.ps1 target in a new pwsh process</text>
+  <text x="290" y="119" text-anchor="end" font-size="10" fill="#5f5f5f">from PowerShell</text>
+  <rect x="300" y="98" width="380" height="18" fill="#c4c4bc"><title>.ps1 target in a new pwsh process, from PowerShell: +183.8 ms per call</title></rect>
+  <text x="686" y="111" fill="#1f1f1f">+183.8 ms</text>
+  <text x="290" y="137" text-anchor="end" fill="#1f1f1f">.ps1 target in a new powershell.exe</text>
+  <text x="290" y="149" text-anchor="end" font-size="10" fill="#5f5f5f">from PowerShell</text>
+  <rect x="300" y="128" width="235.9" height="18" fill="#c4c4bc"><title>.ps1 target in a new powershell.exe, from PowerShell: +114.1 ms per call</title></rect>
+  <text x="541.9" y="141" fill="#1f1f1f">+114.1 ms</text>
+  <text x="290" y="167" text-anchor="end" fill="#1f1f1f">fork shim.exe (.NET)</text>
+  <text x="290" y="179" text-anchor="end" font-size="10" fill="#5f5f5f">from CMD</text>
+  <rect x="300" y="158" width="70.9" height="18" fill="#2a73d6"><title>fork shim.exe (.NET), from CMD: +34.3 ms per call</title></rect>
+  <text x="376.9" y="171" fill="#1f1f1f">+34.3 ms</text>
+  <text x="290" y="197" text-anchor="end" fill="#1f1f1f">fork shim.exe (.NET)</text>
+  <text x="290" y="209" text-anchor="end" font-size="10" fill="#5f5f5f">from PowerShell</text>
+  <rect x="300" y="188" width="69.9" height="18" fill="#2a73d6"><title>fork shim.exe (.NET), from PowerShell: +33.8 ms per call</title></rect>
+  <text x="375.9" y="201" fill="#1f1f1f">+33.8 ms</text>
+  <text x="290" y="227" text-anchor="end" fill="#1f1f1f">fork shim.exe, before guard + env</text>
+  <text x="290" y="239" text-anchor="end" font-size="10" fill="#5f5f5f">from PowerShell</text>
+  <rect x="300" y="218" width="55.8" height="18" fill="#2a73d6" fill-opacity="0.35"><title>fork shim.exe, before guard + env, from PowerShell: +27.0 ms per call</title></rect>
+  <text x="361.8" y="231" fill="#1f1f1f">+27.0 ms</text>
+  <text x="290" y="257" text-anchor="end" fill="#1f1f1f">installed Scoop shim.exe (native)</text>
+  <text x="290" y="269" text-anchor="end" font-size="10" fill="#5f5f5f">from PowerShell</text>
+  <rect x="300" y="248" width="26.9" height="18" fill="#c4c4bc"><title>installed Scoop shim.exe (native), from PowerShell: +13.0 ms per call</title></rect>
+  <text x="332.9" y="261" fill="#1f1f1f">+13.0 ms</text>
+  <text x="290" y="287" text-anchor="end" fill="#1f1f1f">.cmd alias</text>
+  <text x="290" y="299" text-anchor="end" font-size="10" fill="#5f5f5f">from PowerShell</text>
+  <rect x="300" y="278" width="25" height="18" fill="#c4c4bc"><title>.cmd alias, from PowerShell: +12.1 ms per call</title></rect>
+  <text x="331" y="291" fill="#1f1f1f">+12.1 ms</text>
+  <text x="290" y="317" text-anchor="end" fill="#1f1f1f">.ps1 shim</text>
+  <text x="290" y="329" text-anchor="end" font-size="10" fill="#5f5f5f">from PowerShell</text>
+  <rect x="300" y="308" width="9.7" height="18" fill="#c4c4bc"><title>.ps1 shim, from PowerShell: +4.7 ms per call</title></rect>
+  <text x="315.7" y="321" fill="#1f1f1f">+4.7 ms</text>
+  <text x="290" y="347" text-anchor="end" fill="#1f1f1f">.cmd alias</text>
+  <text x="290" y="359" text-anchor="end" font-size="10" fill="#5f5f5f">from CMD</text>
+  <rect x="300" y="338" width="5.8" height="18" fill="#c4c4bc"><title>.cmd alias, from CMD: +2.8 ms per call</title></rect>
+  <text x="311.8" y="351" fill="#1f1f1f">+2.8 ms</text>
+  <line x1="300" x2="300" y1="92" y2="362" stroke="#8a8a8a"/>
+</svg>
