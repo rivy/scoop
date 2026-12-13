@@ -148,7 +148,16 @@ $r = Invoke-ShimProcess -FilePath $exe -Arguments '--SHIMGEN-NOOP /c exit 9'
 Add-Result -Case '--shimgen-noop (case-insensitive) does not run target' -Ok (($r.ExitCode -eq 0) -and ($r.StdOut -match 'shim: target command')) -Detail "exit=$($r.ExitCode)"
 
 $r = Invoke-ShimProcess -FilePath $exe -Arguments '--shimgen-help'
-Add-Result -Case '--shimgen-help' -Ok (($r.ExitCode -eq 0) -and ($r.StdOut -match 'Shim Arguments')) -Detail "exit=$($r.ExitCode)"
+$ok = ($r.ExitCode -eq 0) -and ($r.StdOut -match '(?m)^Usage: flags ') -and ($r.StdOut -match ('(?m)^  path = ' + [regex]::Escape($cmdExe) + '\s*$'))
+Add-Result -Case '--shimgen-help shows usage and the actual config' -Ok $ok -Detail "exit=$($r.ExitCode)"
+
+# 5b. `--shim-*` spellings, and `--shimgen-dry-run` (same as noop) listing the SHIM_* variables the target gets
+$r = Invoke-ShimProcess -FilePath $exe -Arguments '--shim-dry-run /c exit 9'
+$ok = ($r.ExitCode -eq 0) -and ($r.StdOut -match 'shim: target command') -and ($r.StdOut -match ('SHIM_\* variable\s+: SHIM_TARGET=' + [regex]::Escape($cmdExe))) -and ($r.StdOut -match 'SHIM_\* variable\s+: SHIM_DEPTH_flags_[0-9A-F]{8}=1')
+Add-Result -Case '--shim-dry-run does not run target; lists SHIM_* variables' -Ok $ok -Detail (Get-OneLine -Text "exit=$($r.ExitCode) $($r.StdOut)")
+
+$r = Invoke-ShimProcess -FilePath $exe -Arguments '--shim-help'
+Add-Result -Case '--shim-help (short spelling)' -Ok (($r.ExitCode -eq 0) -and ($r.StdOut -match '(?m)^Usage: flags ')) -Detail "exit=$($r.ExitCode)"
 
 # 6. SHIM_* set for the target in a clean environment
 $exe = Initialize-ShimFixture -Name 'env' -Config "path = $cmdExe`r`n"
@@ -179,7 +188,12 @@ Add-Result -Case 'missing .shim reports error, exit 1' -Ok (($r.ExitCode -eq 1) 
 # 9b. config present but without a `path` line
 $exe = Initialize-ShimFixture -Name 'nopath' -Config "args = /c exit 8`r`n"
 $r = Invoke-ShimProcess -FilePath $exe -Arguments ''
-Add-Result -Case '.shim without path reports error, exit 1' -Ok (($r.ExitCode -eq 1) -and ($r.StdErr -notmatch 'Unhandled Exception')) -Detail (Get-OneLine -Text "exit=$($r.ExitCode) $($r.StdErr)" -Max 120) -Known 'shim-strategy finding 6'
+Add-Result -Case '.shim without path reports error, exit 1' -Ok (($r.ExitCode -eq 1) -and ($r.StdErr -match 'no `path`') -and ($r.StdErr -notmatch 'Unhandled Exception')) -Detail (Get-OneLine -Text "exit=$($r.ExitCode) $($r.StdErr)" -Max 120)
+
+# 9c. help still works without a config, and says so
+$exe = Initialize-ShimFixture -Name 'nohelpconfig' -Config $null
+$r = Invoke-ShimProcess -FilePath $exe -Arguments '--shimgen-help'
+Add-Result -Case '--shimgen-help without a config' -Ok (($r.ExitCode -eq 0) -and ($r.StdOut -match 'Configuration: none found')) -Detail "exit=$($r.ExitCode)"
 
 # 10. `env.NAME` config keys set (with %VAR% expansion) and clear variables for the target
 $exe = Initialize-ShimFixture -Name 'env' -Config "path = $cmdExe`r`nargs = /d /c echo [%MTX_A%][%MTX_B%][%MTX_C%]`r`nenv.MTX_A = one`r`nenv.MTX_B = %MTX_A%-two`r`nenv.MTX_C =`r`n"
@@ -217,15 +231,15 @@ if (Test-Path -LiteralPath $ShimGenExe -PathType Leaf) {
     $dirExe = Join-Path -Path $genDir -ChildPath 'cmd.exe'
     Add-Result -Case 'shimgen TARGET DIRECTORY (TARGET base name)' -Ok (Test-Path -LiteralPath $dirExe -PathType Leaf) -Detail "exists=$(Test-Path -LiteralPath $dirExe)"
 
-    # 14. shimgen keeps the template's file description by default; `--target-description` uses TARGET's
+    # 14. shimgen keeps the template's file description by default; `--description-from-target` uses TARGET's
     $template = (Get-Item -LiteralPath $ShimExe).VersionInfo.FileDescription
     $actual = (Get-Item -LiteralPath $posExe).VersionInfo.FileDescription
     Add-Result -Case 'shimgen keeps the template file description' -Ok ($actual -eq $template) -Detail "description=$actual"
 
-    $null = & $ShimGenExe --target-description $cmdExe (Join-Path -Path $scratchDir -ChildPath 'desc')
+    $null = & $ShimGenExe --description-from-target $cmdExe (Join-Path -Path $scratchDir -ChildPath 'desc')
     $wanted = (Get-Item -LiteralPath $cmdExe).VersionInfo.FileDescription + ' (via SHIM [see `--shimgen-help`])'
     $actual = (Get-Item -LiteralPath (Join-Path -Path $scratchDir -ChildPath 'desc.exe')).VersionInfo.FileDescription
-    Add-Result -Case 'shimgen --target-description' -Ok ($actual -eq $wanted) -Detail "description=$actual"
+    Add-Result -Case 'shimgen --description-from-target' -Ok ($actual -eq $wanted) -Detail "description=$actual"
 } else {
     Add-Skip -Case 'shimgen cases' -Detail "not found: $ShimGenExe"
 }
