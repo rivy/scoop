@@ -143,59 +143,8 @@ namespace shim
 
 			var configPath = Path.Combine(dir, name + ".shim");
 
-			// config is read from an embedded SHIM_CONFIG resource, if present (see `shimgen --embed`);
-			// o/w fall back to the external sidecar `name.shim` config file (current default behavior)
-			var configText = GetEmbeddedConfigText();
-			var configSource = configText != null ? "embedded in " + exe : configPath;
-			if (configText == null)
-			{
-				if (!File.Exists(configPath))
-				{
-					Console.Error.WriteLine("Couldn't find " + Path.GetFileName(configPath) + " in " + dir);
-					return 1;
-				}
-				configText = File.ReadAllText(configPath);
-			}
-
-			var config = ParseConfig(configText);
-			var configuredPath = Get(config, "path");
-			var pathOfTarget = string.IsNullOrEmpty(configuredPath) ? null : Path.Combine(dir, configuredPath).Trim();
-			var additionalTargetArgs = Get(config, "args");
-			var envEntries = ParseEnvEntries(configText);
-
-			if (pathOfTarget == null)
-			{
-				Console.Error.WriteLine("shim: ERR!: no `path` in the shim config (" + configSource + ")");
-				return 1;
-			}
-
-			// recursion guard (per shim); max depth precedence: config `max_depth` > env `SHIM_MAX_DEPTH` > default
-			// * a max depth of 0 (or less) disables the guard
-			var guardVariable = GuardVariableName(name, exe);
-			var maxDepth = DefaultMaxDepth;
-			var maxDepthSource = "default";
-			int parsedMaxDepth;
-			if (int.TryParse((Environment.GetEnvironmentVariable("SHIM_MAX_DEPTH") ?? "").Trim(), out parsedMaxDepth)) { maxDepth = parsedMaxDepth; maxDepthSource = "from SHIM_MAX_DEPTH"; }
-			if (int.TryParse((Get(config, "max_depth") ?? "").Trim(), out parsedMaxDepth)) { maxDepth = parsedMaxDepth; maxDepthSource = "from max_depth"; }
-			int inheritedDepth;
-			if (!int.TryParse((Environment.GetEnvironmentVariable(guardVariable) ?? "").Trim(), out inheritedDepth) || inheritedDepth < 0) inheritedDepth = 0;
-			var depth = inheritedDepth + 1;
-			if (maxDepth > 0 && depth > maxDepth)
-			{
-				Console.Error.WriteLine("shim: ERR!: recursion limit exceeded for '" + name + "' (depth " + depth + " > max " + maxDepth + ")");
-				Console.Error.WriteLine("shim: shim   : " + exe);
-				Console.Error.WriteLine("shim: target : " + pathOfTarget);
-				Console.Error.WriteLine("shim: the target (or something it runs) is resolving back to this shim; use an absolute target path,");
-				Console.Error.WriteLine("shim: or raise the limit with `max_depth = N` in the shim config or `SHIM_MAX_DEPTH=N` (0 disables)");
-				return RecursionLimitExitCode;
-			}
-
-			var si = new STARTUPINFO();
-			var pi = new PROCESS_INFORMATION();
-
 			// create command line for shim target
 			var commandLine = Environment.CommandLine;
-			var targetArgs = additionalTargetArgs ?? ""; // prefix position
 			var commandWords = GetWords(commandLine);
 			var arg0 = commandWords.Count > 0 ? commandWords[0].ToString().Trim() : null;
 
@@ -235,32 +184,71 @@ namespace shim
 				if (commandPassthruArgs.Length == 0) commandPassthruArgs = null;
 			}
 
+			// config is read from an embedded SHIM_CONFIG resource, if present (see `shimgen --embed`);
+			// o/w fall back to the external sidecar `name.shim` config file (current default behavior)
+			var configText = GetEmbeddedConfigText();
+			var configSource = configText != null ? "embedded in " + exe : configPath;
+			if (configText == null)
+			{
+				if (File.Exists(configPath))
+				{
+					configText = File.ReadAllText(configPath);
+				}
+				else if (shimgenHelp)
+				{
+					configSource = null; // help is still shown, reporting the missing config
+				}
+				else
+				{
+					Console.Error.WriteLine("Couldn't find " + Path.GetFileName(configPath) + " in " + dir);
+					return 1;
+				}
+			}
+
+			var config = ParseConfig(configText ?? "");
+			var configuredPath = Get(config, "path");
+			var pathOfTarget = string.IsNullOrEmpty(configuredPath) ? null : Path.Combine(dir, configuredPath).Trim();
+			var additionalTargetArgs = Get(config, "args");
+			var envEntries = ParseEnvEntries(configText ?? "");
+
+			// recursion guard (per shim); max depth precedence: config `max_depth` > env `SHIM_MAX_DEPTH` > default
+			// * a max depth of 0 (or less) disables the guard
+			var guardVariable = GuardVariableName(name, exe);
+			var maxDepth = DefaultMaxDepth;
+			var maxDepthSource = "default";
+			int parsedMaxDepth;
+			if (int.TryParse((Environment.GetEnvironmentVariable("SHIM_MAX_DEPTH") ?? "").Trim(), out parsedMaxDepth)) { maxDepth = parsedMaxDepth; maxDepthSource = "from SHIM_MAX_DEPTH"; }
+			if (int.TryParse((Get(config, "max_depth") ?? "").Trim(), out parsedMaxDepth)) { maxDepth = parsedMaxDepth; maxDepthSource = "from max_depth"; }
+			int inheritedDepth;
+			if (!int.TryParse((Environment.GetEnvironmentVariable(guardVariable) ?? "").Trim(), out inheritedDepth) || inheritedDepth < 0) inheritedDepth = 0;
+			var depth = inheritedDepth + 1;
+
 			if (shimgenHelp)
 			{
-				Console.WriteLine("Shim Arguments:");
-				Console.WriteLine("  --shimgen-help                        show this help and exit without running the target");
-				Console.WriteLine("  --shimgen-log                         show shim diagnostic logging on the command line");
-				Console.WriteLine("  --shimgen-waitforexit                 explicitly wait for the target to exit");
-				Console.WriteLine("  --shimgen-exit                        explicitly exit immediately, without waiting for the target");
-				Console.WriteLine("  --shimgen-gui                         treat the target as a GUI app (exit immediately, unless overridden by --shimgen-waitforexit)");
-				Console.WriteLine("  --shimgen-usetargetworkingdirectory   run the target with its own directory as the working directory");
-				Console.WriteLine("  --shimgen-noop                        show what would be run, without actually running the target");
-				Console.WriteLine("  --shimgen-dry-run                     same as --shimgen-noop");
-				Console.WriteLine("  (each option can also be spelled `--shim-NAME`; eg, `--shim-help`)");
-				Console.WriteLine();
-				Console.WriteLine("Shim Configuration (`NAME.shim` sidecar or embedded via `shimgen --embed`):");
-				Console.WriteLine("  path = <target>                       target executable (relative paths are relative to the shim)");
-				Console.WriteLine("  args = <args>                         arguments inserted before any passed-through arguments");
-				Console.WriteLine("  env.NAME = <value>                    set NAME for the target (applied in order; %VAR% references expand)");
-				Console.WriteLine("  env.NAME =                            clear NAME for the target (an empty value removes the variable)");
-				Console.WriteLine("  max_depth = <N>                       recursion limit for this shim (default " + DefaultMaxDepth + "; 0 disables)");
-				Console.WriteLine();
-				Console.WriteLine("Environment:");
-				Console.WriteLine("  SHIM_MAX_DEPTH = <N>                  default recursion limit for all shims (overridden by `max_depth`)");
-				Console.WriteLine("  " + guardVariable + "         this shim's current nesting depth (managed by the shim)");
-				Console.WriteLine("    (name suffix == first 8 hex digits of SHA-256 of the lowercased full shim path, UTF-8 encoded)");
+				WriteHelp(name, configSource, configText, pathOfTarget, guardVariable, inheritedDepth, maxDepth, maxDepthSource);
 				return 0;
 			}
+
+			if (pathOfTarget == null)
+			{
+				Console.Error.WriteLine("shim: ERR!: no `path` in the shim config (" + configSource + ")");
+				return 1;
+			}
+
+			if (maxDepth > 0 && depth > maxDepth)
+			{
+				Console.Error.WriteLine("shim: ERR!: recursion limit exceeded for '" + name + "' (depth " + depth + " > max " + maxDepth + ")");
+				Console.Error.WriteLine("shim: shim   : " + exe);
+				Console.Error.WriteLine("shim: target : " + pathOfTarget);
+				Console.Error.WriteLine("shim: the target (or something it runs) is resolving back to this shim; use an absolute target path,");
+				Console.Error.WriteLine("shim: or raise the limit with `max_depth = N` in the shim config or `SHIM_MAX_DEPTH=N` (0 disables)");
+				return RecursionLimitExitCode;
+			}
+
+			var si = new STARTUPINFO();
+			var pi = new PROCESS_INFORMATION();
+
+			var targetArgs = additionalTargetArgs ?? ""; // prefix position
 
 			// act as an optional, generic shimmer with pass-thru:
 			// .. leave current SHIM info, if present and for SHIM_TARGETs != our direct target
@@ -413,6 +401,97 @@ namespace shim
 			if (w.StartsWith("--shimgen-")) return w.Substring("--shimgen-".Length);
 			if (w.StartsWith("--shim-")) return w.Substring("--shim-".Length);
 			return null;
+		}
+
+		const int HelpColumn = 32;
+
+		// one help entry: `term` in the left column, `lines` in the right; a long `term` puts the text on the next line
+		static void WriteHelpItem(string term, params string[] lines)
+		{
+			var left = "  " + term;
+			var first = 0;
+			if (left.Length < HelpColumn)
+			{
+				Console.WriteLine(left.PadRight(HelpColumn) + (lines.Length > 0 ? lines[0] : ""));
+				first = 1;
+			}
+			else
+			{
+				Console.WriteLine(left);
+			}
+			for (var i = first; i < lines.Length; i++) Console.WriteLine(new string(' ', HelpColumn) + lines[i]);
+		}
+
+		// `--shimgen-help`: usage, shim options, this shim's actual configuration and resolved state, config keys, and variables
+		static void WriteHelp(string name, string configSource, string configText, string pathOfTarget, string guardVariable, int inheritedDepth, int maxDepth, string maxDepthSource)
+		{
+			string targetFull = null;
+			if (pathOfTarget != null)
+			{
+				try { targetFull = Path.GetFullPath(pathOfTarget); }
+				catch (Exception) { targetFull = pathOfTarget; }
+			}
+
+			Console.WriteLine(name + ": a shim that runs " + (targetFull ?? "(no target configured)"));
+			Console.WriteLine();
+			Console.WriteLine("Usage: " + name + " [SHIM_OPTION]... [ARG]...");
+			Console.WriteLine();
+			Console.WriteLine("Run the target with the configured `args`, followed by ARGs. SHIM_OPTIONs are");
+			Console.WriteLine("removed from the command line wherever they appear, so the target never sees"); Console.WriteLine("them.");
+			Console.WriteLine();
+			Console.WriteLine("Shim options:");
+			WriteHelpItem("--shimgen-help", "show this help, without running the target");
+			WriteHelpItem("--shimgen-noop", "show the target command, working directory, and", "environment, without running the target");
+			WriteHelpItem("--shimgen-dry-run", "same as --shimgen-noop");
+			WriteHelpItem("--shimgen-log", "like --shimgen-noop, but then run the target");
+			WriteHelpItem("--shimgen-exit", "return at once, without waiting for the target");
+			WriteHelpItem("--shimgen-gui", "same as --shimgen-exit (for GUI apps)");
+			WriteHelpItem("--shimgen-waitforexit", "wait for the target to exit (the default;", "overrides --shimgen-exit and --shimgen-gui)");
+			WriteHelpItem("--shimgen-usetargetworkingdirectory", "run the target in its own directory");
+			Console.WriteLine("Each option can also be spelled `--shim-NAME` (eg, `--shim-help`).");
+			Console.WriteLine();
+
+			if (configSource == null)
+			{
+				Console.WriteLine("Configuration: none found (no embedded config, and no " + name + ".shim beside the shim)");
+			}
+			else
+			{
+				Console.WriteLine("Configuration (" + configSource + "):");
+				var shown = 0;
+				using (var reader = new StringReader(configText ?? ""))
+				{
+					string line;
+					while ((line = reader.ReadLine()) != null)
+					{
+						line = line.TrimEnd();
+						if (line.Length == 0) continue;
+						Console.WriteLine("  " + line);
+						shown++;
+					}
+				}
+				if (shown == 0) Console.WriteLine("  (empty)");
+			}
+			Console.WriteLine();
+			var targetState = targetFull == null ? "none (`path` is missing)" : targetFull + (File.Exists(targetFull) ? "" : " (NOT FOUND)");
+			Console.WriteLine("Target   : " + targetState);
+			Console.WriteLine("Recursion: current depth " + inheritedDepth + "; limit " + (maxDepth > 0 ? maxDepth.ToString() : "none") + " (" + maxDepthSource + ")");
+			Console.WriteLine();
+			Console.WriteLine("Configuration keys (one `key = value` per line):");
+			WriteHelpItem("path = <TARGET>", "target executable; a relative path is", "relative to the shim's directory");
+			WriteHelpItem("args = <ARGS>", "arguments placed before the passed-through ARGs");
+			WriteHelpItem("env.NAME = <VALUE>", "set NAME for the target (applied in order; %VAR%", "references expand)");
+			WriteHelpItem("env.NAME =", "remove NAME from the target's environment");
+			WriteHelpItem("max_depth = <N>", "recursion limit (default " + DefaultMaxDepth + "; 0 disables)");
+			Console.WriteLine();
+			Console.WriteLine("Environment:");
+			WriteHelpItem("SHIM_MAX_DEPTH", "recursion limit for shims without a `max_depth`");
+			WriteHelpItem(guardVariable, "this shim's nesting depth (kept by the shim);", "the suffix is the first 8 hex digits of the", "SHA-256 of the shim's lowercased full path (UTF-8)");
+			WriteHelpItem("SHIM_TARGET", "set for the target: the target's full path");
+			WriteHelpItem("SHIM_ARG0", "set for the target: the shim name, as called");
+			WriteHelpItem("SHIM_ARGS", "set for the target: the passed-through ARGs");
+			Console.WriteLine();
+			Console.WriteLine("Create or change shims with `shimgen` (see `shimgen --help`).");
 		}
 
 		// match words (tokens, separated by whitespace, which may have double-quoted internal whitespace)
