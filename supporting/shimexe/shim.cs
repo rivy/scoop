@@ -173,9 +173,10 @@ namespace shim
 			// * a max depth of 0 (or less) disables the guard
 			var guardVariable = GuardVariableName(name, exe);
 			var maxDepth = DefaultMaxDepth;
+			var maxDepthSource = "default";
 			int parsedMaxDepth;
-			if (int.TryParse((Environment.GetEnvironmentVariable("SHIM_MAX_DEPTH") ?? "").Trim(), out parsedMaxDepth)) maxDepth = parsedMaxDepth;
-			if (int.TryParse((Get(config, "max_depth") ?? "").Trim(), out parsedMaxDepth)) maxDepth = parsedMaxDepth;
+			if (int.TryParse((Environment.GetEnvironmentVariable("SHIM_MAX_DEPTH") ?? "").Trim(), out parsedMaxDepth)) { maxDepth = parsedMaxDepth; maxDepthSource = "from SHIM_MAX_DEPTH"; }
+			if (int.TryParse((Get(config, "max_depth") ?? "").Trim(), out parsedMaxDepth)) { maxDepth = parsedMaxDepth; maxDepthSource = "from max_depth"; }
 			int inheritedDepth;
 			if (!int.TryParse((Environment.GetEnvironmentVariable(guardVariable) ?? "").Trim(), out inheritedDepth) || inheritedDepth < 0) inheritedDepth = 0;
 			var depth = inheritedDepth + 1;
@@ -324,34 +325,47 @@ namespace shim
 			if (shimgenExit) waitForExit = false;
 			if (shimgenWaitForExit) waitForExit = true;
 
+			// apply configured environment changes (in config order, so later entries may reference earlier ones)
+			// * set/clear happens in this process; the target inherits it (`lpEnvironment: IntPtr.Zero`)
+			// * applied before any logging, so `--shimgen-log`/`--shimgen-noop` show the environment the target gets
+			var envApplied = new List<KeyValuePair<string, string>>();
+			foreach (var entry in envEntries)
+			{
+				var value = string.IsNullOrEmpty(entry.Value) ? null : Environment.ExpandEnvironmentVariables(entry.Value);
+				if (string.IsNullOrEmpty(value)) value = null;
+				Environment.SetEnvironmentVariable(entry.Key, value);
+				envApplied.Add(new KeyValuePair<string, string>(entry.Key, value));
+			}
+
+			// record this shim's nesting depth for the target (and its descendants)
+			Environment.SetEnvironmentVariable(guardVariable, depth.ToString());
+
 			if (shimgenLog || shimgenNoop)
 			{
 				Console.WriteLine("shim: target command    : " + cmd);
-				Console.WriteLine("shim: working directory  : " + (targetWorkingDirectory ?? "(inherited)"));
-				Console.WriteLine("shim: wait for exit      : " + waitForExit);
-				Console.WriteLine("shim: recursion guard    : " + guardVariable + " = " + depth + " (max " + (maxDepth > 0 ? maxDepth.ToString() : "disabled") + ")");
-				foreach (var entry in envEntries)
+				Console.WriteLine("shim: working directory : " + (targetWorkingDirectory ?? "(inherited)"));
+				Console.WriteLine("shim: wait for exit     : " + (waitForExit ? "yes" : "no"));
+				Console.WriteLine("shim: config            : " + configSource);
+				Console.WriteLine("shim: recursion limit   : " + (maxDepth > 0 ? maxDepth + " (" + maxDepthSource + ")" : "none (" + maxDepthSource + ")"));
+				foreach (var entry in envApplied)
 				{
-					if (string.IsNullOrEmpty(entry.Value)) Console.WriteLine("shim: env clear          : " + entry.Key);
-					else Console.WriteLine("shim: env set            : " + entry.Key + " = " + entry.Value);
+					if (entry.Value == null) Console.WriteLine("shim: env clear         : " + entry.Key);
+					else Console.WriteLine("shim: env set           : " + entry.Key + "=" + entry.Value);
 				}
+				var shimVariables = new List<string>();
+				foreach (DictionaryEntry envVar in Environment.GetEnvironmentVariables())
+				{
+					var key = (string)envVar.Key;
+					if (key.StartsWith("SHIM_", StringComparison.OrdinalIgnoreCase)) shimVariables.Add(key + "=" + envVar.Value);
+				}
+				shimVariables.Sort(StringComparer.OrdinalIgnoreCase);
+				foreach (var line in shimVariables) Console.WriteLine("shim: SHIM_* variable   : " + line);
 			}
 
 			if (shimgenNoop)
 			{
 				return 0;
 			}
-
-			// apply configured environment changes (in config order, so later entries may reference earlier ones)
-			// * set/clear happens in this process; the target inherits it (`lpEnvironment: IntPtr.Zero`)
-			foreach (var entry in envEntries)
-			{
-				var value = string.IsNullOrEmpty(entry.Value) ? null : Environment.ExpandEnvironmentVariables(entry.Value);
-				Environment.SetEnvironmentVariable(entry.Key, string.IsNullOrEmpty(value) ? null : value);
-			}
-
-			// record this shim's nesting depth for the target (and its descendants)
-			Environment.SetEnvironmentVariable(guardVariable, depth.ToString());
 
 			// setup "ignore" response for Ctrl-C and other signals (to allow unalloyed handling by shim target)
 			// ref: [Console Control Handlers](https://docs.microsoft.com/en-us/windows/console/console-control-handlers)
