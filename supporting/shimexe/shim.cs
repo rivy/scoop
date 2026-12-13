@@ -200,6 +200,7 @@ namespace shim
 
 			// recognized shim-only flags (`choco`-shimgen-style); consumed here and stripped before
 			// building the target's command line -- ref: <https://github.com/chocolatey/shimgen> "Shim Arguments"
+			// * each flag has two spellings: `--shimgen-NAME` (Chocolatey's) and the shorter `--shim-NAME`
 			bool shimgenHelp = false, shimgenLog = false, shimgenWaitForExit = false, shimgenExit = false,
 				shimgenGui = false, shimgenUseTargetWorkingDirectory = false, shimgenNoop = false;
 
@@ -212,15 +213,16 @@ namespace shim
 				for (var i = commandWords.Count - 1; i >= 1; i--)
 				{
 					var isFlag = true;
-					switch (commandWords[i].Value.ToLowerInvariant())
+					switch (ShimFlagName(commandWords[i].Value))
 					{
-						case "--shimgen-help": shimgenHelp = true; break;
-						case "--shimgen-log": shimgenLog = true; break;
-						case "--shimgen-waitforexit": shimgenWaitForExit = true; break;
-						case "--shimgen-exit": shimgenExit = true; break;
-						case "--shimgen-gui": shimgenGui = true; break;
-						case "--shimgen-usetargetworkingdirectory": shimgenUseTargetWorkingDirectory = true; break;
-						case "--shimgen-noop": shimgenNoop = true; break;
+						case "help": shimgenHelp = true; break;
+						case "log": shimgenLog = true; break;
+						case "waitforexit": shimgenWaitForExit = true; break;
+						case "exit": shimgenExit = true; break;
+						case "gui": shimgenGui = true; break;
+						case "usetargetworkingdirectory": shimgenUseTargetWorkingDirectory = true; break;
+						case "noop": shimgenNoop = true; break;
+						case "dry-run": shimgenNoop = true; break;
 						default: isFlag = false; break;
 					}
 					if (isFlag)
@@ -242,6 +244,8 @@ namespace shim
 				Console.WriteLine("  --shimgen-gui                         treat the target as a GUI app (exit immediately, unless overridden by --shimgen-waitforexit)");
 				Console.WriteLine("  --shimgen-usetargetworkingdirectory   run the target with its own directory as the working directory");
 				Console.WriteLine("  --shimgen-noop                        show what would be run, without actually running the target");
+				Console.WriteLine("  --shimgen-dry-run                     same as --shimgen-noop");
+				Console.WriteLine("  (each option can also be spelled `--shim-NAME`; eg, `--shim-help`)");
 				Console.WriteLine();
 				Console.WriteLine("Shim Configuration (`NAME.shim` sidecar or embedded via `shimgen --embed`):");
 				Console.WriteLine("  path = <target>                       target executable (relative paths are relative to the shim)");
@@ -386,6 +390,15 @@ namespace shim
 			SetConsoleCtrlHandler(ConsoleCtrlHandler, /* remove handler => false */ false);
 
 			return (int)exit_code;
+		}
+
+		// shim flag name for `--shimgen-NAME` or `--shim-NAME` (case-insensitive), as lowercase NAME; null for any other word
+		static string ShimFlagName(string word)
+		{
+			var w = word.ToLowerInvariant();
+			if (w.StartsWith("--shimgen-")) return w.Substring("--shimgen-".Length);
+			if (w.StartsWith("--shim-")) return w.Substring("--shim-".Length);
+			return null;
 		}
 
 		// match words (tokens, separated by whitespace, which may have double-quoted internal whitespace)
