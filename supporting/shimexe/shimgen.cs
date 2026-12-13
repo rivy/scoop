@@ -3,6 +3,7 @@
 // NOTE: C#v5 code restricted (for no-dependency builds on Win10/Win11)
 
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -27,17 +28,24 @@ namespace shimgen
 		[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
 		static extern bool UpdateResource(IntPtr hUpdate, IntPtr lpType, string lpName, ushort wLanguage, byte[] lpData, uint cbData);
 
+		// resource ID variant (for `MAKEINTRESOURCE()` names, such as the VERSIONINFO resource ID 1)
+		[DllImport("kernel32.dll", SetLastError = true, EntryPoint = "UpdateResourceW")]
+		static extern bool UpdateResourceById(IntPtr hUpdate, IntPtr lpType, IntPtr lpName, ushort wLanguage, byte[] lpData, uint cbData);
+
 		[DllImport("kernel32.dll", SetLastError = true)]
 		static extern bool EndUpdateResource(IntPtr hUpdate, bool fDiscard);
 
 		const int RT_RCDATA = 10;
+		const int RT_VERSION = 16;
+		const int VersionResourceId = 1;
 		const string ShimConfigResourceName = "SHIM_CONFIG"; // must match `shim.cs`'s embedded resource name
-		const ushort LANG_NEUTRAL = 0;
+		const ushort LANG_NEUTRAL = 0; // `csc` writes the VERSIONINFO resource as language neutral; replacing it needs the same language
 
 		const string TemplateResourceName = "shim.exe"; // must match the `csc /resource:` identifier in build.ps1
+		const string DescriptionSuffix = " (via SHIM [see `--shimgen-help`])";
 
 		// options that take a value
-		static readonly string[] ValueOptions = { "--output", "-o", "--path", "-p", "--args", "-a", "--template", "--exclude", "-x", "--env", "-e", "--max-depth" };
+		static readonly string[] ValueOptions = { "--output", "-o", "--path", "-p", "--args", "-a", "--template", "--exclude", "-x", "--env", "-e", "--max-depth", "--description" };
 
 		static void WriteUsage()
 		{
@@ -55,6 +63,8 @@ namespace shimgen
 			Console.Error.WriteLine("  --args \"<args>\"    arguments inserted before any passed-through arguments");
 			Console.Error.WriteLine("  --env NAME=VALUE   set NAME for the target (repeatable; %VAR% references expand at run time); `NAME=` clears NAME");
 			Console.Error.WriteLine("  --max-depth N      per-shim recursion limit (default 8; 0 disables)");
+			Console.Error.WriteLine("  --description <s>  set the shim's file description (default: the template's, unchanged)");
+			Console.Error.WriteLine("  --target-description  set the shim's file description to TARGET's (or its file name) + \"" + DescriptionSuffix + "\"");
 			Console.Error.WriteLine("  --embed            embed the config in the shim (default: sidecar `SHIM_NAME.shim` file)");
 			Console.Error.WriteLine("  --template <exe>   shim template (default: the `shim.exe` embedded in shimgen)");
 			Console.Error.WriteLine("  --noop             show the resolved shim, target, and configuration, without writing anything");
@@ -62,8 +72,8 @@ namespace shimgen
 
 		static int Main(string[] args)
 		{
-			string output = null, path = null, targetArgs = null, template = null, maxDepth = null;
-			bool embed = false, relative = false, noop = false, optionsDone = false;
+			string output = null, path = null, targetArgs = null, template = null, maxDepth = null, description = null;
+			bool embed = false, relative = false, noop = false, optionsDone = false, targetDescription = false;
 			var envLines = new System.Collections.Generic.List<string>();
 			var excludeDirs = new System.Collections.Generic.List<string>();
 			var positional = new System.Collections.Generic.List<string>();
@@ -89,6 +99,12 @@ namespace shimgen
 					case "-h":
 						WriteUsage();
 						return 0;
+					case "--description":
+						description = args[++i];
+						break;
+					case "--target-description":
+						targetDescription = true;
+						break;
 					case "--output":
 					case "-o":
 						output = args[++i];
@@ -285,10 +301,30 @@ namespace shimgen
 				configText += envLine + "\r\n";
 			}
 
+			// shim file description (opt-in; o/w the template's is kept): `--description <text>`, or with `--target-description`,
+			// TARGET's file description (or file name) + suffix
+			if (description != null && targetDescription)
+			{
+				Console.Error.WriteLine("shimgen: ERR!: use either `--description` or `--target-description`, not both");
+				return 1;
+			}
+			if (targetDescription)
+			{
+				string fromTarget = null;
+				try
+				{
+					if (File.Exists(targetFull)) fromTarget = FileVersionInfo.GetVersionInfo(targetFull).FileDescription;
+				}
+				catch (Exception) { /* no readable version info */ }
+				if (string.IsNullOrEmpty(fromTarget) || fromTarget.Trim().Length == 0) fromTarget = Path.GetFileName(targetFull);
+				description = fromTarget.Trim() + DescriptionSuffix;
+			}
+
 			if (noop)
 			{
-				Console.WriteLine("shimgen: shim   : " + outputFull + (embed ? " (embedded config)" : " (sidecar config)"));
-				Console.WriteLine("shimgen: target : " + targetFull);
+				Console.WriteLine("shimgen: shim        : " + outputFull + (embed ? " (embedded config)" : " (sidecar config)"));
+				Console.WriteLine("shimgen: target      : " + targetFull);
+				Console.WriteLine("shimgen: description : " + (description ?? "(template's)"));
 				Console.Write(configText);
 				return 0;
 			}
@@ -325,11 +361,10 @@ namespace shimgen
 			// shimgen against an existing --output replaces its binary and rewrites/re-embeds its config)
 			File.WriteAllBytes(outputFull, templateBytes);
 
-			if (embed)
-			{
-				EmbedConfig(outputFull, configText);
-			}
-			else
+			// with a description, replace the shim's VERSIONINFO (keeping the template's other values); with --embed, add the config
+			var versionInfo = description != null ? BuildVersionInfo(FileVersionInfo.GetVersionInfo(outputFull), description) : null;
+			UpdateShimResources(outputFull, versionInfo, embed ? Encoding.UTF8.GetBytes(configText) : null);
+			if (!embed)
 			{
 				var sidecarPath = Path.Combine(outputDir, Path.GetFileNameWithoutExtension(outputFull) + ".shim");
 				File.WriteAllText(sidecarPath, configText);
@@ -438,9 +473,11 @@ namespace shimgen
 			}
 		}
 
-		static void EmbedConfig(string exePath, string configText)
+		// in one resource update: replaces the VERSIONINFO resource (if `versionInfo` is non-null) and writes the
+		// SHIM_CONFIG resource (if `configBytes` is non-null); does nothing if both are null
+		static void UpdateShimResources(string exePath, byte[] versionInfo, byte[] configBytes)
 		{
-			var configBytes = Encoding.UTF8.GetBytes(configText);
+			if (versionInfo == null && configBytes == null) return;
 
 			var hUpdate = BeginUpdateResource(exePath, false);
 			if (hUpdate == IntPtr.Zero)
@@ -448,7 +485,15 @@ namespace shimgen
 				throw new InvalidOperationException("BeginUpdateResource failed (" + Marshal.GetLastWin32Error() + ")");
 			}
 
-			var ok = UpdateResource(hUpdate, (IntPtr)RT_RCDATA, ShimConfigResourceName, LANG_NEUTRAL, configBytes, (uint)configBytes.Length);
+			var ok = true;
+			if (versionInfo != null)
+			{
+				ok = UpdateResourceById(hUpdate, (IntPtr)RT_VERSION, (IntPtr)VersionResourceId, LANG_NEUTRAL, versionInfo, (uint)versionInfo.Length);
+			}
+			if (ok && configBytes != null)
+			{
+				ok = UpdateResource(hUpdate, (IntPtr)RT_RCDATA, ShimConfigResourceName, LANG_NEUTRAL, configBytes, (uint)configBytes.Length);
+			}
 			if (!ok)
 			{
 				var err = Marshal.GetLastWin32Error();
@@ -459,6 +504,76 @@ namespace shimgen
 			if (!EndUpdateResource(hUpdate, /* discard => */ false))
 			{
 				throw new InvalidOperationException("EndUpdateResource failed (" + Marshal.GetLastWin32Error() + ")");
+			}
+		}
+
+		// builds a VS_VERSIONINFO resource from `template`'s values, with FileDescription replaced by `description`
+		// * one language-neutral, Unicode (000004b0) string table, matching what `csc` writes
+		// * ref: <https://learn.microsoft.com/en-us/windows/win32/menurc/vs-versioninfo>
+		static byte[] BuildVersionInfo(FileVersionInfo template, string description)
+		{
+			var keys = new[] { "Comments", "CompanyName", "FileDescription", "FileVersion", "InternalName", "LegalCopyright", "LegalTrademarks", "OriginalFilename", "ProductName", "ProductVersion" };
+			var values = new[] { template.Comments, template.CompanyName, description, template.FileVersion, template.InternalName, template.LegalCopyright, template.LegalTrademarks, template.OriginalFilename, template.ProductName, template.ProductVersion };
+			var strings = new System.Collections.Generic.List<byte[]>();
+			for (var i = 0; i < keys.Length; i++)
+			{
+				if (values[i] == null) continue;
+				var text = Encoding.Unicode.GetBytes(values[i] + "\0");
+				strings.Add(VersionBlock(keys[i], text, (ushort)(values[i].Length + 1), 1, null));
+			}
+			var stringTable = VersionBlock("000004b0", null, 0, 1, strings);
+			var stringFileInfo = VersionBlock("StringFileInfo", null, 0, 1, new System.Collections.Generic.List<byte[]> { stringTable });
+			var translation = VersionBlock("Translation", new byte[] { 0x00, 0x00, 0xB0, 0x04 }, 4, 0, null); // LANG_NEUTRAL, 1200 (Unicode)
+			var varFileInfo = VersionBlock("VarFileInfo", null, 0, 1, new System.Collections.Generic.List<byte[]> { translation });
+
+			var fixedInfo = new MemoryStream();
+			using (var w = new BinaryWriter(fixedInfo))
+			{
+				w.Write(0xFEEF04BDu); // dwSignature
+				w.Write(0x00010000u); // dwStrucVersion
+				w.Write((uint)((template.FileMajorPart << 16) | (template.FileMinorPart & 0xFFFF)));
+				w.Write((uint)((template.FileBuildPart << 16) | (template.FilePrivatePart & 0xFFFF)));
+				w.Write((uint)((template.ProductMajorPart << 16) | (template.ProductMinorPart & 0xFFFF)));
+				w.Write((uint)((template.ProductBuildPart << 16) | (template.ProductPrivatePart & 0xFFFF)));
+				w.Write(0x3Fu); // dwFileFlagsMask
+				w.Write(0u); // dwFileFlags
+				w.Write(0x00040004u); // dwFileOS == VOS_NT_WINDOWS32
+				w.Write(1u); // dwFileType == VFT_APP
+				w.Write(0u); // dwFileSubtype
+				w.Write(0u); // dwFileDateMS
+				w.Write(0u); // dwFileDateLS
+			}
+			return VersionBlock("VS_VERSION_INFO", fixedInfo.ToArray(), 52, 0, new System.Collections.Generic.List<byte[]> { stringFileInfo, varFileInfo });
+		}
+
+		// one VERSIONINFO block: wLength, wValueLength, wType, szKey, padding, Value, padding, Children (each 32-bit aligned)
+		static byte[] VersionBlock(string key, byte[] value, ushort valueLength, ushort type, System.Collections.Generic.List<byte[]> children)
+		{
+			var ms = new MemoryStream();
+			using (var w = new BinaryWriter(ms))
+			{
+				w.Write((ushort)0); // wLength (set below)
+				w.Write(valueLength);
+				w.Write(type);
+				w.Write(Encoding.Unicode.GetBytes(key + "\0"));
+				if (value != null)
+				{
+					while (ms.Length % 4 != 0) w.Write((byte)0);
+					w.Write(value);
+				}
+				if (children != null)
+				{
+					foreach (var child in children)
+					{
+						while (ms.Length % 4 != 0) w.Write((byte)0);
+						w.Write(child);
+					}
+				}
+				w.Flush();
+				var bytes = ms.ToArray();
+				bytes[0] = (byte)(bytes.Length & 0xFF);
+				bytes[1] = (byte)((bytes.Length >> 8) & 0xFF);
+				return bytes;
 			}
 		}
 	}
