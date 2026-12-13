@@ -16,7 +16,7 @@ using System.Runtime.InteropServices;
 
 // embeds a Win32 VERSIONINFO resource (visible in Explorer's file Properties > Details tab);
 // readable at runtime via `FileVersionInfo.GetVersionInfo(path)` or assembly reflection
-[assembly: AssemblyTitle("shim")]
+[assembly: AssemblyTitle("SHIM [see `--shimgen-help`]")] // == FileDescription (shown by Explorer/Task Manager)
 [assembly: AssemblyDescription("generic command shim (used by Scoop)")]
 [assembly: AssemblyProduct("Scoop")]
 [assembly: AssemblyVersion("1.0.0.0")]
