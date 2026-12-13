@@ -41,6 +41,8 @@ Every path is relative to the shims directory (`resolve-path -relative`), which 
 3. Format: one `key = value` per line; keys are case-insensitive; values are trimmed.
    * `path`: target; resolved with `Path.Combine(<shim dir>, path)`, so relative and absolute paths both work.
    * `args`: fixed arguments placed before the caller's arguments.
+   * `env.NAME = value`: set `NAME` for the target; `env.NAME =` (empty value) clears it. Applied in config order, with `%VAR%` references expanded, so a later entry can use an earlier one (`env.PATH = C:\x;%PATH%`). There's no escape for a literal `%VAR%` that names a defined variable.
+   * `max_depth`: this shim's [recursion limit](#recursion-guard) (default 8; `0` disables).
 
 ### Command line construction
 
@@ -62,11 +64,30 @@ Every path is relative to the shims directory (`resolve-path -relative`), which 
 | `SHIM_ARG0` | `argv0` as the caller typed it (the shim's name/path) |
 | `SHIM_ARGS` | the caller's pass-through argument text (unset if empty) |
 | `SHIM_EXEC`, `SHIM_PIPE` | reserved; preserved; set by CMD wrappers, not by `shim.exe` |
+| `SHIM_DEPTH_<name>_<HASH>` | this shim's nesting depth (see [Recursion guard](#recursion-guard)); never reset |
+| `SHIM_MAX_DEPTH` | user-set default recursion limit for all shims; never reset |
 
 Rules, as implemented:
 
 * If `SHIM_TARGET` is **unset**, or equals this shim's `argv0` ("is me"), or equals this shim's target ("is mine"), the shim resets the `SHIM_*` set and writes fresh values. When "is me", `SHIM_ARG0`/`SHIM_ARGS` from the environment are kept and `SHIM_ARGS` becomes the pass-through text. This lets a wrapper re-invoke the shim on the user's behalf.
 * Otherwise (`SHIM_TARGET` set to something else), the existing `SHIM_*` values are **left alone**. That is intentional: a wrapper script can set up `SHIM_*` for a secondary target (for example, a script run by an interpreter), and an intermediate shim won't overwrite it.
+* `SHIM_DEPTH_*` and `SHIM_MAX_DEPTH` are excluded from the reset; the guard depends on them surviving it.
+
+### Recursion guard
+
+A shim whose target is found by name can be found again by something it launches, for example a version manager's shim that falls back to a PATH search and finds this shim. Without a guard that repeats until killed.
+
+* Each shim counts its own nesting depth in the inherited variable `SHIM_DEPTH_<name>_<HASH>`. `<name>` is the shim's file name without extension, with characters outside `[A-Za-z0-9_]` replaced by `_`. `<HASH>` is the first 8 hex digits (uppercase) of the SHA-256 of the UTF-8, lowercased, full shim path, with no line ending. Keying by shim catches a loop through any chain of other launchers without limiting unrelated nested shims.
+* When the depth would exceed the limit, the shim prints the shim, its target, and how to fix it, and exits 1 without running the target.
+* Limit precedence: `max_depth` in the config, then `SHIM_MAX_DEPTH`, then 8. `0` (or less) disables the guard.
+* The counter is inherited by everything the target starts, not only by loops, so a tool that legitimately re-enters itself through the same shim more than 8 levels deep needs a higher `max_depth`.
+* Calculating `<HASH>` from a command line (remove any line ending first; `tr A-Z a-z` lowercases ASCII only):
+
+  ```text
+  PowerShell: $p='C:\path\to\shim.exe'.TrimEnd("`r","`n").ToLowerInvariant(); (Get-FileHash -Algorithm SHA256 -InputStream ([IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($p)))).Hash.Substring(0,8)
+  POSIX     : echo 'C:\path\to\shim.exe' | tr -d '\r\n' | tr 'A-Z' 'a-z' | sha256sum | cut -c1-8
+  CMD       : echo "C:\path\to\shim.exe"| tr -d "\042\r\n" | tr A-Z a-z | sha256sum | cut -c1-8
+  ```
 
 ### `--shimgen-*` flags (Chocolatey-compatible names)
 
@@ -74,8 +95,8 @@ These are consumed by the shim and never reach the target:
 
 | Flag | Effect |
 | --- | --- |
-| `--shimgen-help` | print shim help, exit 0 |
-| `--shimgen-log` | print target command, working directory, and wait mode, then run |
+| `--shimgen-help` | print shim help (including the config keys and this shim's `SHIM_DEPTH_*` name), exit 0 |
+| `--shimgen-log` | print target command, working directory, wait mode, recursion guard, and environment changes, then run |
 | `--shimgen-noop` | print the same information, do not run |
 | `--shimgen-gui` | do not wait (GUI-style) |
 | `--shimgen-exit` | do not wait |
@@ -87,16 +108,26 @@ Flags are matched case-insensitively and must appear as standalone tokens. A tar
 ## `shimgen.exe` (`shimgen.cs`)
 
 ```text
-shimgen --output <name.exe> --path <target> [--args "<extra args>"] [--embed] [--template <shim.exe>]
+shimgen [OPTIONS] TARGET [SHIM_NAME]
+  OPTIONS: [--exclude <dir>]... [--relative] [--args "<extra args>"] [--env NAME=VALUE]... [--max-depth <N>]
+           [--description <text> | --target-description] [--embed] [--template <shim.exe>] [--noop]
+  (`--path <target>` and `--output <shim>` are equivalent to TARGET and SHIM_NAME)
 ```
 
+* Arguments follow `ln TARGET LINK_NAME`:
+  * `TARGET`: a bare name (no `\`, `/`, or `:`, such as `jq`) is looked up on PATH as `.com`/`.exe`, skipping the shim's own directory and any `--exclude <dir>`; the current directory isn't searched. It must match exactly once: more than one match is an error that lists them all. Any other path is resolved against the current directory (use `.\name.exe` for a file there).
+  * `SHIM_NAME`: if missing, the TARGET base name in the current directory; if an existing directory (or ending in `\`), the TARGET base name in that directory. A name without an executable (PATHEXT) extension gets TARGET's (`python3.12` becomes `python3.12.exe`). The shim is always a PE executable, so only `.exe`/`.com` are inherited; a `.cmd` TARGET gets a `.exe` shim.
+* The target path is stored as an absolute path; `--relative` stores it relative to the shim's directory (falling back to absolute on another drive). Relative paths are computed by path segments, not `System.Uri`, which mangles `#` and `%`.
+* Errors: TARGET not found on PATH, ambiguous, or the shim itself; a missing shim directory. Warnings: a missing, non-`.exe`/`.com`, or shim-like (sidecar `.shim`) TARGET.
+* `--env NAME=VALUE` and `--max-depth N` write the `env.NAME` and `max_depth` config keys. `--noop` prints the shim, target, description, and config without writing anything.
 * The `shim.exe` template is **embedded in `shimgen.exe`** as a managed resource named `shim.exe` (`csc /resource:shim.exe`), so no separate template file is needed. `--template` overrides it; a sibling `shim.exe` is the development fallback.
-* It writes the template to `--output` and then either:
+* It writes the template to the shim path and then either:
   * writes the sidecar `<name>.shim` (default; the same format `lib/core.ps1` writes), or
   * `--embed`: writes the config into the output's `SHIM_CONFIG` `RT_RCDATA` resource (`BeginUpdateResource`/`UpdateResource`/`EndUpdateResource`). The result is a **single-file shim**.
-* Re-running against an existing `--output` replaces the binary and rewrites the config (the "modify" use case).
+* File description: by default the shim keeps the template's (``SHIM [see `--shimgen-help`]``). `--description <text>` sets it, and `--target-description` uses TARGET's description (or file name) with `` (via SHIM [see `--shimgen-help`])`` appended; either rewrites the shim's `RT_VERSION` resource, keeping the template's other values. This is opt-in because copying another program's description onto a different, unsigned executable is a known malware disguise: Microsoft Defender blocked a development build that did it by default (`Behavior:Win32/DefenseEvasion.A!ml`).
+* Re-running against an existing shim replaces the binary and rewrites the config (the "modify" use case).
 * Status: `lib/core.ps1` doesn't call `shimgen` yet; Scoop still copies `shim.exe` and writes `.shim` itself. `shimgen` is a standalone tool for now.
-* Note: `--embed` changes the PE, so any Authenticode signature on the template becomes invalid.
+* Note: `--embed`, `--description`, and `--target-description` change the PE, so any Authenticode signature on the template becomes invalid.
 
 ## Build
 
