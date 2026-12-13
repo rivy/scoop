@@ -39,8 +39,9 @@ namespace shimgen
 		static int Main(string[] args)
 		{
 			string output = null, path = null, targetArgs = null, template = null, maxDepth = null;
-			bool embed = false;
+			bool embed = false, relative = false, noop = false;
 			var envLines = new System.Collections.Generic.List<string>();
+			var excludeDirs = new System.Collections.Generic.List<string>();
 
 			for (var i = 0; i < args.Length; i++)
 			{
@@ -63,6 +64,16 @@ namespace shimgen
 						break;
 					case "--embed":
 						embed = true;
+						break;
+					case "--relative":
+						relative = true;
+						break;
+					case "--exclude":
+					case "-x":
+						excludeDirs.Add(args[++i]);
+						break;
+					case "--noop":
+						noop = true;
 						break;
 					case "--env":
 					case "-e":
@@ -99,10 +110,85 @@ namespace shimgen
 
 			if (string.IsNullOrEmpty(output) || string.IsNullOrEmpty(path))
 			{
-				Console.Error.WriteLine("usage: shimgen --output <shim.exe> --path <target.exe> [--args \"<extra args>\"] [--env NAME=VALUE]... [--max-depth <N>] [--embed] [--template <template-shim.exe>]");
+				Console.Error.WriteLine("usage: shimgen --output <shim.exe> --path <target> [--exclude <dir>]... [--relative] [--args \"<extra args>\"] [--env NAME=VALUE]... [--max-depth <N>] [--embed] [--template <template-shim.exe>] [--noop]");
+				Console.Error.WriteLine("  --path <target>    target executable; a bare name (no `\\`, `/`, or `:`; eg, `jq`) is found on PATH (`.exe`/`.com`),");
+				Console.Error.WriteLine("                     o/w the path is relative to the current directory (use `.\\name.exe` for a file there)");
+				Console.Error.WriteLine("  --exclude <dir>    skip <dir> when finding a bare-name target on PATH (repeatable; the shim's own directory is always skipped)");
+				Console.Error.WriteLine("  --relative         store the target path relative to the shim's directory (default: absolute)");
 				Console.Error.WriteLine("  --env NAME=VALUE   set NAME for the target (repeatable; %VAR% references expand at run time); `NAME=` clears NAME");
 				Console.Error.WriteLine("  --max-depth N      per-shim recursion limit (default 8; 0 disables)");
+				Console.Error.WriteLine("  --noop             show the resolved target and shim configuration, without writing anything");
 				return 1;
+			}
+
+			// resolve the target to a full path
+			var outputFull = Path.GetFullPath(output);
+			var outputDir = Path.GetDirectoryName(outputFull);
+			string targetFull;
+			if (IsBareName(path))
+			{
+				excludeDirs.Add(outputDir);
+				targetFull = FindOnPath(path, excludeDirs, outputFull);
+				if (targetFull == null)
+				{
+					Console.Error.WriteLine("shimgen: ERR!: couldn't find '" + path + "' on PATH (excluding: " + string.Join("; ", excludeDirs.ToArray()) + ")");
+					return 1;
+				}
+			}
+			else
+			{
+				targetFull = Path.GetFullPath(path);
+				if (!File.Exists(targetFull))
+				{
+					Console.Error.WriteLine("shimgen: WARN: target doesn't (yet) exist: " + targetFull);
+				}
+			}
+			if (string.Equals(targetFull, outputFull, StringComparison.OrdinalIgnoreCase))
+			{
+				Console.Error.WriteLine("shimgen: ERR!: target is the shim itself: " + targetFull);
+				return 1;
+			}
+			var targetExt = Path.GetExtension(targetFull).ToLowerInvariant();
+			if (targetExt != ".exe" && targetExt != ".com")
+			{
+				Console.Error.WriteLine("shimgen: WARN: target isn't an `.exe`/`.com`; the shim launches it with CreateProcess, which may not run it as expected: " + targetFull);
+			}
+			if (File.Exists(Path.ChangeExtension(targetFull, ".shim")))
+			{
+				Console.Error.WriteLine("shimgen: WARN: target looks like another shim (has a sidecar `.shim`): " + targetFull);
+			}
+
+			var configPath = targetFull;
+			if (relative)
+			{
+				configPath = MakeRelativePath(outputDir, targetFull);
+				if (configPath == null)
+				{
+					Console.Error.WriteLine("shimgen: WARN: target is on a different root than the shim; storing an absolute path");
+					configPath = targetFull;
+				}
+			}
+
+			var configText = "path = " + configPath + "\r\n";
+			if (!string.IsNullOrEmpty(targetArgs))
+			{
+				configText += "args = " + targetArgs + "\r\n";
+			}
+			if (!string.IsNullOrEmpty(maxDepth))
+			{
+				configText += "max_depth = " + maxDepth.Trim() + "\r\n";
+			}
+			foreach (var envLine in envLines)
+			{
+				configText += envLine + "\r\n";
+			}
+
+			if (noop)
+			{
+				Console.WriteLine("shimgen: shim   : " + outputFull + (embed ? " (embedded config)" : " (sidecar config)"));
+				Console.WriteLine("shimgen: target : " + targetFull);
+				Console.Write(configText);
+				return 0;
 			}
 
 			byte[] templateBytes;
@@ -137,20 +223,6 @@ namespace shimgen
 			// shimgen against an existing --output replaces its binary and rewrites/re-embeds its config)
 			File.WriteAllBytes(output, templateBytes);
 
-			var configText = "path = " + path + "\r\n";
-			if (!string.IsNullOrEmpty(targetArgs))
-			{
-				configText += "args = " + targetArgs + "\r\n";
-			}
-			if (!string.IsNullOrEmpty(maxDepth))
-			{
-				configText += "max_depth = " + maxDepth.Trim() + "\r\n";
-			}
-			foreach (var envLine in envLines)
-			{
-				configText += envLine + "\r\n";
-			}
-
 			if (embed)
 			{
 				EmbedConfig(output, configText);
@@ -163,7 +235,71 @@ namespace shimgen
 				File.WriteAllText(sidecarPath, configText);
 			}
 
+			Console.WriteLine(outputFull + " -> " + configPath);
 			return 0;
+		}
+
+		// a "bare name" has no directory or drive component (eg, `jq` or `jq.exe`) and is found via PATH
+		static bool IsBareName(string path)
+		{
+			return path.IndexOfAny(new[] { '\\', '/', ':' }) < 0;
+		}
+
+		// finds `name` in the PATH directories (in order), skipping `excludeDirs` and the shim itself;
+		// without an extension, tries `.com` then `.exe` (the only types CreateProcess runs directly);
+		// the current directory is intentionally *not* searched
+		static string FindOnPath(string name, System.Collections.Generic.List<string> excludeDirs, string shimFull)
+		{
+			var excluded = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+			foreach (var d in excludeDirs)
+			{
+				var n = NormalizeDir(d);
+				if (n != null) excluded.Add(n);
+			}
+			var candidates = Path.HasExtension(name) ? new[] { name } : new[] { name + ".com", name + ".exe" };
+			foreach (var entry in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
+			{
+				var dir = NormalizeDir(Environment.ExpandEnvironmentVariables(entry.Trim().Trim('"')));
+				if (dir == null || excluded.Contains(dir)) continue;
+				foreach (var candidate in candidates)
+				{
+					var full = Path.Combine(dir, candidate);
+					if (File.Exists(full) && !string.Equals(full, shimFull, StringComparison.OrdinalIgnoreCase)) return full;
+				}
+			}
+			return null;
+		}
+
+		// full path without a trailing separator (null for empty/invalid entries)
+		static string NormalizeDir(string dir)
+		{
+			if (string.IsNullOrEmpty(dir)) return null;
+			try
+			{
+				var full = Path.GetFullPath(dir);
+				var root = Path.GetPathRoot(full);
+				return full.Length > root.Length ? full.TrimEnd('\\', '/') : full;
+			}
+			catch (Exception)
+			{
+				return null;
+			}
+		}
+
+		// path of `targetFull` relative to `baseDir` (eg, `..\apps\jq\jq.exe`); null if they have different roots
+		// * done by path segments (not System.Uri, which mangles `#`, `%`, etc in file paths)
+		static string MakeRelativePath(string baseDir, string targetFull)
+		{
+			if (!string.Equals(Path.GetPathRoot(baseDir), Path.GetPathRoot(targetFull), StringComparison.OrdinalIgnoreCase)) return null;
+			var baseParts = NormalizeDir(baseDir).Split(new[] { '\\' }, StringSplitOptions.RemoveEmptyEntries);
+			var targetParts = targetFull.Split(new[] { '\\' }, StringSplitOptions.RemoveEmptyEntries);
+			var common = 0;
+			while (common < baseParts.Length && common < targetParts.Length - 1
+				&& string.Equals(baseParts[common], targetParts[common], StringComparison.OrdinalIgnoreCase)) common++;
+			var parts = new System.Collections.Generic.List<string>();
+			for (var i = common; i < baseParts.Length; i++) parts.Add("..");
+			for (var i = common; i < targetParts.Length; i++) parts.Add(targetParts[i]);
+			return string.Join("\\", parts.ToArray());
 		}
 
 		// reads the `shim.exe` template bytes embedded in this executable's own managed resources
