@@ -181,7 +181,17 @@ $exe = Initialize-ShimFixture -Name 'nopath' -Config "args = /c exit 8`r`n"
 $r = Invoke-ShimProcess -FilePath $exe -Arguments ''
 Add-Result -Case '.shim without path reports error, exit 1' -Ok (($r.ExitCode -eq 1) -and ($r.StdErr -notmatch 'Unhandled Exception')) -Detail (Get-OneLine -Text "exit=$($r.ExitCode) $($r.StdErr)" -Max 120) -Known 'shim-strategy finding 6'
 
-# 10. shimgen: sidecar mode, and --embed (config resource overrides any sidecar)
+# 10. `env.NAME` config keys set (with %VAR% expansion) and clear variables for the target
+$exe = Initialize-ShimFixture -Name 'env' -Config "path = $cmdExe`r`nargs = /d /c echo [%MTX_A%][%MTX_B%][%MTX_C%]`r`nenv.MTX_A = one`r`nenv.MTX_B = %MTX_A%-two`r`nenv.MTX_C =`r`n"
+$r = Invoke-ShimProcess -FilePath $exe -Arguments '' -Environment @{ MTX_C = 'preset' }
+Add-Result -Case 'env.NAME sets (with expansion) and clears' -Ok ($r.StdOut -match '\[one\]\[one-two\]\[%MTX_C%\]') -Detail (Get-OneLine -Text $r.StdOut)
+
+# 11. per-shim recursion guard stops a shim that resolves back to itself
+$exe = Initialize-ShimFixture -Name 'selfloop' -Config "path = selfloop.exe`r`n"
+$r = Invoke-ShimProcess -FilePath $exe -Arguments '' -Environment @{ SHIM_MAX_DEPTH = '3' }
+Add-Result -Case 'recursion guard stops a self-loop (SHIM_MAX_DEPTH=3)' -Ok (($r.ExitCode -eq 1) -and ($r.StdErr -match 'recursion limit exceeded.*depth 4 > max 3')) -Detail (Get-OneLine -Text "exit=$($r.ExitCode) $($r.StdErr)" -Max 120)
+
+# 12. shimgen: sidecar mode, and --embed (config resource overrides any sidecar)
 if (Test-Path -LiteralPath $ShimGenExe -PathType Leaf) {
     $genOut = Join-Path -Path $scratchDir -ChildPath 'gen.exe'
     $null = & $ShimGenExe --output $genOut --path $cmdExe --args '/d'
@@ -194,6 +204,28 @@ if (Test-Path -LiteralPath $ShimGenExe -PathType Leaf) {
     [System.IO.File]::WriteAllText((Join-Path -Path $scratchDir -ChildPath 'emb.shim'), "path = C:\does-not-exist.exe`r`n", $utf8NoBom)
     $r = Invoke-ShimProcess -FilePath $embOut -Arguments '/c exit 6'
     Add-Result -Case 'shimgen --embed (resource overrides sidecar)' -Ok ($r.ExitCode -eq 6) -Detail "exit=$($r.ExitCode)"
+
+    # 13. shimgen TARGET [SHIM_NAME]: SHIM_NAME without an extension gets TARGET's; a directory gets TARGET's base name
+    $null = & $ShimGenExe $cmdExe (Join-Path -Path $scratchDir -ChildPath 'pos')
+    $posExe = Join-Path -Path $scratchDir -ChildPath 'pos.exe'
+    $r = Invoke-ShimProcess -FilePath $posExe -Arguments '/c exit 9'
+    Add-Result -Case 'shimgen TARGET SHIM_NAME (extension from TARGET)' -Ok (($r.ExitCode -eq 9) -and (Test-Path -LiteralPath (Join-Path -Path $scratchDir -ChildPath 'pos.shim'))) -Detail "exit=$($r.ExitCode)"
+
+    $genDir = Join-Path -Path $scratchDir -ChildPath 'gendir'
+    $null = New-Item -ItemType Directory -Path $genDir
+    $null = & $ShimGenExe $cmdExe $genDir
+    $dirExe = Join-Path -Path $genDir -ChildPath 'cmd.exe'
+    Add-Result -Case 'shimgen TARGET DIRECTORY (TARGET base name)' -Ok (Test-Path -LiteralPath $dirExe -PathType Leaf) -Detail "exists=$(Test-Path -LiteralPath $dirExe)"
+
+    # 14. shimgen keeps the template's file description by default; `--target-description` uses TARGET's
+    $template = (Get-Item -LiteralPath $ShimExe).VersionInfo.FileDescription
+    $actual = (Get-Item -LiteralPath $posExe).VersionInfo.FileDescription
+    Add-Result -Case 'shimgen keeps the template file description' -Ok ($actual -eq $template) -Detail "description=$actual"
+
+    $null = & $ShimGenExe --target-description $cmdExe (Join-Path -Path $scratchDir -ChildPath 'desc')
+    $wanted = (Get-Item -LiteralPath $cmdExe).VersionInfo.FileDescription + ' (via SHIM [see `--shimgen-help`])'
+    $actual = (Get-Item -LiteralPath (Join-Path -Path $scratchDir -ChildPath 'desc.exe')).VersionInfo.FileDescription
+    Add-Result -Case 'shimgen --target-description' -Ok ($actual -eq $wanted) -Detail "description=$actual"
 } else {
     Add-Skip -Case 'shimgen cases' -Detail "not found: $ShimGenExe"
 }
