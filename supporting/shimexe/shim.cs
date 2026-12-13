@@ -146,6 +146,7 @@ namespace shim
 			// config is read from an embedded SHIM_CONFIG resource, if present (see `shimgen --embed`);
 			// o/w fall back to the external sidecar `name.shim` config file (current default behavior)
 			var configText = GetEmbeddedConfigText();
+			var configSource = configText != null ? "embedded in " + exe : configPath;
 			if (configText == null)
 			{
 				if (!File.Exists(configPath))
@@ -157,9 +158,16 @@ namespace shim
 			}
 
 			var config = ParseConfig(configText);
-			var pathOfTarget = Path.Combine(dir, Get(config, "path")).Trim();
+			var configuredPath = Get(config, "path");
+			var pathOfTarget = string.IsNullOrEmpty(configuredPath) ? null : Path.Combine(dir, configuredPath).Trim();
 			var additionalTargetArgs = Get(config, "args");
 			var envEntries = ParseEnvEntries(configText);
+
+			if (pathOfTarget == null)
+			{
+				Console.Error.WriteLine("shim: ERR!: no `path` in the shim config (" + configSource + ")");
+				return 1;
+			}
 
 			// recursion guard (per shim); max depth precedence: config `max_depth` > env `SHIM_MAX_DEPTH` > default
 			// * a max depth of 0 (or less) disables the guard
