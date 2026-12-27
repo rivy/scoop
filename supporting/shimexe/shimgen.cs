@@ -526,6 +526,27 @@ namespace shimgen
 				return 2;
 			}
 			var dir = Path.GetDirectoryName(shimFull);
+
+			// a config file itself (`NAME.exe.shim-config` or `NAME.shim`) is not a shim; point to the shim that uses it
+			if (shimFull.EndsWith(".shim-config", StringComparison.OrdinalIgnoreCase) || shimFull.EndsWith(".shim", StringComparison.OrdinalIgnoreCase))
+			{
+				Console.Error.WriteLine("shimgen: not a shim: " + shimFull);
+				var owners = new System.Collections.Generic.List<string>();
+				if (shimFull.EndsWith(".shim-config", StringComparison.OrdinalIgnoreCase))
+				{
+					owners.Add(shimFull.Substring(0, shimFull.Length - ".shim-config".Length));
+				}
+				else
+				{
+					var stem = shimFull.Substring(0, shimFull.Length - ".shim".Length);
+					owners.Add(stem + ".exe");
+					owners.Add(stem + ".com");
+				}
+				var owner = owners.Find(File.Exists);
+				Console.Error.WriteLine("shimgen: (a shim config file" + (owner != null ? "; for its shim, use `shimgen --show " + owner + "`" : ", with no shim next to it") + ")");
+				return 1;
+			}
+
 			var sidecarPath = FindExternalConfig(shimFull);
 
 			bool isProgram;
@@ -564,10 +585,11 @@ namespace shimgen
 
 			string program = "shim.exe";
 			if (versionInfo != null && !string.IsNullOrEmpty(versionInfo.FileVersion)) program += " " + versionInfo.FileVersion;
-			if (templateBytes != null) program += " (" + CompareWithTemplate(versionInfo, embeddedConfig != null, sameAsTemplate, templateBytes) + ")";
+			var comparison = templateBytes != null ? CompareWithTemplate(versionInfo, embeddedConfig != null, sameAsTemplate, templateBytes) : null;
+			if (comparison != null) program += " (" + comparison + ")";
 
 			Console.WriteLine("shimgen: shim        : " + shimFull);
-			Console.WriteLine("shimgen: program     : " + program);
+			Console.WriteLine("shimgen: template    : " + program);
 			var shimDescription = versionInfo != null ? (versionInfo.FileDescription ?? "").Trim() : "";
 			Console.WriteLine("shimgen: description : " + (shimDescription.Length > 0 ? shimDescription : "(none)"));
 			Console.WriteLine("shimgen: made by     : " + (string.IsNullOrEmpty(generator) ? "unknown (no `" + GeneratorKey + "` in the config)" : generator));
@@ -581,14 +603,16 @@ namespace shimgen
 		}
 
 		// how a shim program compares with shimgen's built-in `shim.exe` (`templateBytes`), as shown by `--show`:
-		// * `unmodified`: byte-for-byte the same
-		// * `modified; <changes>`: the same version, with changes shimgen makes (`embedded config`, `description`)
-		// * `other build`: the same version, but different bytes that no visible change explains
-		// * `other version; built-in is <V>[; embedded config]`: another version of `shim.exe` (its description isn't
-		//   compared, since another version may have had another default)
+		// * null (nothing shown): byte-for-byte the same
+		// * `modified; <changes>`: the same version, with changes shimgen makes (`description`, `embedded config`; in
+		//   alphabetical order)
+		// * `modified; differs in content from known built-in `shim.exe <V>``: the same version, but different bytes that
+		//   no visible change explains
+		// * `modified; differs in content/name from known built-in `shim.exe <V>``: another version of `shim.exe` (its
+		//   description isn't compared, since another version may have had another default)
 		static string CompareWithTemplate(FileVersionInfo shimInfo, bool hasEmbeddedConfig, bool sameBytes, byte[] templateBytes)
 		{
-			if (sameBytes) return "unmodified";
+			if (sameBytes) return null;
 
 			// the template's version info, read from a temporary copy (FileVersionInfo needs a file)
 			string templateVersion = null, templateDescription = null;
@@ -607,17 +631,18 @@ namespace shimgen
 				catch (Exception) { /* best effort */ }
 			}
 
+			var builtIn = "known built-in `shim.exe" + (string.IsNullOrEmpty(templateVersion) ? "" : " " + templateVersion) + "`";
 			var shimVersion = shimInfo != null ? shimInfo.FileVersion : null;
 			if (!string.Equals(shimVersion ?? "", templateVersion ?? "", StringComparison.Ordinal))
 			{
-				return "other version; built-in is " + (string.IsNullOrEmpty(templateVersion) ? "unversioned" : templateVersion) + (hasEmbeddedConfig ? "; embedded config" : "");
+				return "modified; differs in content/name from " + builtIn;
 			}
 
 			var changes = new System.Collections.Generic.List<string>();
-			if (hasEmbeddedConfig) changes.Add("embedded config");
 			var shimDescription = shimInfo != null ? shimInfo.FileDescription : null;
 			if (!string.Equals(shimDescription ?? "", templateDescription ?? "", StringComparison.Ordinal)) changes.Add("description");
-			return changes.Count > 0 ? "modified; " + string.Join(", ", changes.ToArray()) : "other build";
+			if (hasEmbeddedConfig) changes.Add("embedded config");
+			return "modified; " + (changes.Count > 0 ? string.Join(", ", changes.ToArray()) : "differs in content from " + builtIn);
 		}
 
 		// writes each `key = value` config line as `shimgen: KEY : VALUE` (aligned with the other `shimgen: ...` lines),
