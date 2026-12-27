@@ -13,8 +13,9 @@ The fork's `shim.exe` and `shimgen.exe` are a **must-preserve** feature. Design,
 
 - C# 5 only, so it builds with the .NET Framework `csc.exe` (no SDK). The `*.csproj` files (`LangVersion 5`) exist for editor IntelliSense only; they are not the build.
 - Keep the `.shim` format readable by both this shim and upstream's (`key = value`; upstream writes `path = "<absolute>"` with quotes).
-- Behavior that must not regress: verbatim pass-through of the caller's command line, exit-code pass-through, the target owns console signals, `SHIM_TARGET`/`SHIM_ARG0`/`SHIM_ARGS`, `--shimgen-*` flags consumed, embedded `SHIM_CONFIG` overrides the sidecar.
+- Behavior that must not regress: verbatim pass-through of the caller's command line, exit-code pass-through, the target owns console signals, `SHIM_TARGET`/`SHIM_ARG0`/`SHIM_ARGS`, `--shimgen-*` flags consumed, config precedence (embedded `SHIM_CONFIG`, then `NAME.exe.shim-config`, then the older `NAME.shim`, which must keep working).
 - `shimgen.exe` embeds `shim.exe` as the managed resource `shim.exe`; the resource name must match `TemplateResourceName` in `shimgen.cs` and the `/resource:` in `build.ps1`. The `SHIM_CONFIG` resource name must match in both sources.
+- Don't change the shim binary beyond what an option asks for. shimgen marks its shims with a `generator = shimgen <version>` config line, not a VERSIONINFO edit or extra resource: Defender has flagged shims whose VERSIONINFO was rewritten, and a `--sidecar` shim should stay a byte-for-byte copy of the template. `shimgen --show` reads shims as data only; keep it that way.
 
 ## Steps
 
