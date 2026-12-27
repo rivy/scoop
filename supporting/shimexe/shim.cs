@@ -141,7 +141,14 @@ namespace shim
 			var dir = Path.GetDirectoryName(exe);
 			var name = Path.GetFileNameWithoutExtension(exe);
 
-			var configPath = Path.Combine(dir, name + ".shim");
+			// external config files, in precedence order: `NAME.exe.shim-config` (full file name; primary), then `NAME.shim`
+			// (Scoop's; for backward compatibility)
+			var configCandidates = new[] { exe + ".shim-config", Path.Combine(dir, name + ".shim") };
+			var configPath = configCandidates[configCandidates.Length - 1];
+			foreach (var candidate in configCandidates)
+			{
+				if (File.Exists(candidate)) { configPath = candidate; break; }
+			}
 
 			// create command line for shim target
 			var commandLine = Environment.CommandLine;
@@ -185,7 +192,7 @@ namespace shim
 			}
 
 			// config is read from an embedded SHIM_CONFIG resource, if present (see `shimgen --embed`);
-			// o/w fall back to the external sidecar `name.shim` config file (current default behavior)
+			// o/w fall back to an external config file (`NAME.exe.shim-config` or `NAME.shim`)
 			var configText = GetEmbeddedConfigText();
 			var configSource = configText != null ? "embedded in " + exe : configPath;
 			if (configText == null)
@@ -200,7 +207,7 @@ namespace shim
 				}
 				else
 				{
-					Console.Error.WriteLine("Couldn't find " + Path.GetFileName(configPath) + " in " + dir);
+					Console.Error.WriteLine("Couldn't find " + Path.GetFileName(exe) + ".shim-config (or " + name + ".shim) in " + dir);
 					return 1;
 				}
 			}
@@ -225,7 +232,7 @@ namespace shim
 
 			if (shimgenHelp)
 			{
-				WriteHelp(name, configSource, configText, pathOfTarget, guardVariable, inheritedDepth, maxDepth, maxDepthSource);
+				WriteHelp(name, Path.GetFileName(exe), configSource, configText, pathOfTarget, guardVariable, inheritedDepth, maxDepth, maxDepthSource);
 				return 0;
 			}
 
@@ -423,7 +430,7 @@ namespace shim
 		}
 
 		// `--shimgen-help`: usage, shim options, this shim's actual configuration and resolved state, config keys, and variables
-		static void WriteHelp(string name, string configSource, string configText, string pathOfTarget, string guardVariable, int inheritedDepth, int maxDepth, string maxDepthSource)
+		static void WriteHelp(string name, string fileName, string configSource, string configText, string pathOfTarget, string guardVariable, int inheritedDepth, int maxDepth, string maxDepthSource)
 		{
 			string targetFull = null;
 			if (pathOfTarget != null)
@@ -453,7 +460,7 @@ namespace shim
 
 			if (configSource == null)
 			{
-				Console.WriteLine("Configuration: none found (no embedded config, and no " + name + ".shim beside the shim)");
+				Console.WriteLine("Configuration: none found (no embedded config, and no " + fileName + ".shim-config or " + name + ".shim beside the shim)");
 			}
 			else
 			{
@@ -476,6 +483,9 @@ namespace shim
 			var targetState = targetFull == null ? "none (`path` is missing)" : targetFull + (File.Exists(targetFull) ? "" : " (NOT FOUND)");
 			Console.WriteLine("Target   : " + targetState);
 			Console.WriteLine("Recursion: current depth " + inheritedDepth + "; limit " + (maxDepth > 0 ? maxDepth.ToString() : "none") + " (" + maxDepthSource + ")");
+			Console.WriteLine();
+			Console.WriteLine("The configuration is embedded in the shim, or else read from " + fileName + ".shim-config");
+			Console.WriteLine("beside it (or, if that is missing, from the older " + name + ".shim).");
 			Console.WriteLine();
 			Console.WriteLine("Configuration keys (one `key = value` per line):");
 			WriteHelpItem("path = <TARGET>", "target executable; a relative path is", "relative to the shim's directory");
