@@ -55,7 +55,8 @@ $utf8NoBom = New-Object -TypeName System.Text.UTF8Encoding -ArgumentList $false
 $results = New-Object -TypeName System.Collections.ArrayList
 
 function Initialize-ShimFixture {
-    # copy the shim as <Name>.exe and write <Name>.shim (unless $Config is $null); returns the exe path
+    # copy the shim as <Name>.exe and write the older-style <Name>.shim (unless $Config is $null); returns the exe path
+    # * so most cases also cover backward compatibility; case 9b covers the primary <Name>.exe.shim-config
     # NOTE: $Config is untyped on purpose; a [string] parameter would turn $null into ''
     param([string] $Name, $Config)
     $exe = Join-Path -Path $scratchDir -ChildPath "$Name.exe"
@@ -183,7 +184,16 @@ if ([System.Environment]::Is64BitOperatingSystem) {
 # 9. missing config
 $exe = Initialize-ShimFixture -Name 'noconfig' -Config $null
 $r = Invoke-ShimProcess -FilePath $exe -Arguments ''
-Add-Result -Case 'missing .shim reports error, exit 1' -Ok (($r.ExitCode -eq 1) -and ($r.StdErr -match "Couldn't find noconfig\.shim")) -Detail "exit=$($r.ExitCode)"
+Add-Result -Case 'missing config file reports error, exit 1' -Ok (($r.ExitCode -eq 1) -and ($r.StdErr -match "Couldn't find noconfig\.exe\.shim-config \(or noconfig\.shim\)")) -Detail "exit=$($r.ExitCode)"
+
+# 9b. `NAME.exe.shim-config` is the primary config file; it wins over the older `NAME.shim` (which the other cases use)
+$exe = Initialize-ShimFixture -Name 'cfgnew' -Config $null
+[System.IO.File]::WriteAllText("$exe.shim-config", "path = $cmdExe`r`nargs = /d /c exit 12`r`n", $utf8NoBom)
+$r = Invoke-ShimProcess -FilePath $exe -Arguments ''
+Add-Result -Case 'NAME.exe.shim-config config file' -Ok ($r.ExitCode -eq 12) -Detail "exit=$($r.ExitCode)"
+[System.IO.File]::WriteAllText((Join-Path -Path $scratchDir -ChildPath 'cfgnew.shim'), "path = $cmdExe`r`nargs = /d /c exit 13`r`n", $utf8NoBom)
+$r = Invoke-ShimProcess -FilePath $exe -Arguments ''
+Add-Result -Case 'NAME.exe.shim-config wins over NAME.shim' -Ok ($r.ExitCode -eq 12) -Detail "exit=$($r.ExitCode)"
 
 # 9b. config present but without a `path` line
 $exe = Initialize-ShimFixture -Name 'nopath' -Config "args = /c exit 8`r`n"
@@ -205,12 +215,12 @@ $exe = Initialize-ShimFixture -Name 'selfloop' -Config "path = selfloop.exe`r`n"
 $r = Invoke-ShimProcess -FilePath $exe -Arguments '' -Environment @{ SHIM_MAX_DEPTH = '3' }
 Add-Result -Case 'recursion guard stops a self-loop (SHIM_MAX_DEPTH=3)' -Ok (($r.ExitCode -eq 1) -and ($r.StdErr -match 'recursion limit exceeded.*depth 4 > max 3')) -Detail (Get-OneLine -Text "exit=$($r.ExitCode) $($r.StdErr)" -Max 120)
 
-# 12. shimgen: sidecar mode, and --embed (config resource overrides any sidecar)
+# 12. shimgen: --sidecar mode, and --embed (config resource overrides any sidecar)
 if (Test-Path -LiteralPath $ShimGenExe -PathType Leaf) {
     $genOut = Join-Path -Path $scratchDir -ChildPath 'gen.exe'
-    $null = & $ShimGenExe --output $genOut --path $cmdExe --args '/d'
+    $null = & $ShimGenExe --sidecar --output $genOut --path $cmdExe --args '/d'
     $r = Invoke-ShimProcess -FilePath $genOut -Arguments '/c exit 5'
-    $sidecar = Join-Path -Path $scratchDir -ChildPath 'gen.shim'
+    $sidecar = "$genOut.shim-config"
     Add-Result -Case 'shimgen sidecar shim' -Ok (($r.ExitCode -eq 5) -and (Test-Path -LiteralPath $sidecar)) -Detail "exit=$($r.ExitCode)"
 
     $embOut = Join-Path -Path $scratchDir -ChildPath 'emb.exe'
@@ -220,10 +230,11 @@ if (Test-Path -LiteralPath $ShimGenExe -PathType Leaf) {
     Add-Result -Case 'shimgen --embed (resource overrides sidecar)' -Ok ($r.ExitCode -eq 6) -Detail "exit=$($r.ExitCode)"
 
     # 13. shimgen TARGET [SHIM_NAME]: SHIM_NAME without an extension gets TARGET's; a directory gets TARGET's base name
+    # * the config is embedded by default (no sidecar is written)
     $null = & $ShimGenExe $cmdExe (Join-Path -Path $scratchDir -ChildPath 'pos')
     $posExe = Join-Path -Path $scratchDir -ChildPath 'pos.exe'
     $r = Invoke-ShimProcess -FilePath $posExe -Arguments '/c exit 9'
-    Add-Result -Case 'shimgen TARGET SHIM_NAME (extension from TARGET)' -Ok (($r.ExitCode -eq 9) -and (Test-Path -LiteralPath (Join-Path -Path $scratchDir -ChildPath 'pos.shim'))) -Detail "exit=$($r.ExitCode)"
+    Add-Result -Case 'shimgen TARGET SHIM_NAME (extension from TARGET; embedded by default)' -Ok (($r.ExitCode -eq 9) -and -not (Test-Path -LiteralPath "$posExe.shim-config")) -Detail "exit=$($r.ExitCode)"
 
     $genDir = Join-Path -Path $scratchDir -ChildPath 'gendir'
     $null = New-Item -ItemType Directory -Path $genDir
@@ -240,6 +251,26 @@ if (Test-Path -LiteralPath $ShimGenExe -PathType Leaf) {
     $wanted = (Get-Item -LiteralPath $cmdExe).VersionInfo.FileDescription + ' (via SHIM [see `--shimgen-help`])'
     $actual = (Get-Item -LiteralPath (Join-Path -Path $scratchDir -ChildPath 'desc.exe')).VersionInfo.FileDescription
     Add-Result -Case 'shimgen --description-from-target' -Ok ($actual -eq $wanted) -Detail "description=$actual"
+
+    # 15. shimgen records `generator = shimgen <version>` in the config; a --sidecar shim stays a byte-for-byte template copy
+    $sidecarText = [System.IO.File]::ReadAllText($sidecar)
+    $sameBytes = (Get-FileHash -LiteralPath $genOut).Hash -eq (Get-FileHash -LiteralPath $ShimExe).Hash
+    Add-Result -Case 'shimgen --sidecar: generator line, unchanged shim program' -Ok (($sidecarText -match '(?m)^generator = shimgen \d') -and $sameBytes) -Detail "same-bytes=$sameBytes"
+
+    # 16. `shimgen --show` identifies shims without running them (exit 0), and rejects other programs (exit 1)
+    $show = @(& $ShimGenExe --show $posExe)
+    $showExit = $LASTEXITCODE
+    $showText = $show -join "`n"
+    Add-Result -Case 'shimgen --show (embedded shim)' -Ok (($showExit -eq 0) -and ($showText -match 'made by\s+: shimgen \d') -and ($showText -match 'config\s+: embedded') -and ($showText -match ('target\s+: ' + [regex]::Escape($cmdExe)))) -Detail "exit=$showExit"
+
+    $show = @(& $ShimGenExe --show $genOut)
+    $showExit = $LASTEXITCODE
+    $showText = $show -join "`n"
+    Add-Result -Case 'shimgen --show (sidecar shim, same as template)' -Ok (($showExit -eq 0) -and ($showText -match 'same as shimgen') -and ($showText -match ('config\s+: ' + [regex]::Escape($sidecar)))) -Detail "exit=$showExit"
+
+    $null = & $ShimGenExe --show $cmdExe 2>&1
+    $showExit = $LASTEXITCODE
+    Add-Result -Case 'shimgen --show (not a shim, exit 1)' -Ok ($showExit -eq 1) -Detail "exit=$showExit"
 } else {
     Add-Skip -Case 'shimgen cases' -Detail "not found: $ShimGenExe"
 }
