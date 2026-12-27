@@ -261,12 +261,12 @@ if (Test-Path -LiteralPath $ShimGenExe -PathType Leaf) {
     $show = @(& $ShimGenExe --show $posExe)
     $showExit = $LASTEXITCODE
     $showText = $show -join "`n"
-    Add-Result -Case 'shimgen --show (embedded shim)' -Ok (($showExit -eq 0) -and ($showText -match 'made by\s+: shimgen \d') -and ($showText -match 'config\s+: embedded') -and ($showText -match ('target\s+: ' + [regex]::Escape($cmdExe)))) -Detail "exit=$showExit"
+    Add-Result -Case 'shimgen --show (embedded shim)' -Ok (($showExit -eq 0) -and ($showText -match 'made by\s+: shimgen \d') -and ($showText -match 'program\s+: shim\.exe \S+ \(modified; embedded config\)') -and ($showText -match 'config\s+: embedded') -and ($showText -match ('target\s+: ' + [regex]::Escape($cmdExe)))) -Detail "exit=$showExit"
 
     $show = @(& $ShimGenExe --show $genOut)
     $showExit = $LASTEXITCODE
     $showText = $show -join "`n"
-    Add-Result -Case 'shimgen --show (sidecar shim, same as template)' -Ok (($showExit -eq 0) -and ($showText -match 'same as shimgen') -and ($showText -match ('config\s+: ' + [regex]::Escape($sidecar)))) -Detail "exit=$showExit"
+    Add-Result -Case 'shimgen --show (sidecar shim, unmodified)' -Ok (($showExit -eq 0) -and ($showText -match 'program\s+: shim\.exe \S+ \(unmodified\)') -and ($showText -match ('config\s+: ' + [regex]::Escape($sidecar)))) -Detail "exit=$showExit"
 
     $null = & $ShimGenExe --show $cmdExe 2>&1
     $showExit = $LASTEXITCODE
