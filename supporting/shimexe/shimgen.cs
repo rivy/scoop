@@ -572,7 +572,24 @@ namespace shimgen
 			Console.WriteLine("shimgen: made by     : " + (string.IsNullOrEmpty(generator) ? "unknown (no `" + GeneratorKey + "` in the config)" : generator));
 			Console.WriteLine("shimgen: config      : " + configSource);
 			Console.WriteLine("shimgen: target      : " + (target == null ? "none (`path` is missing)" : target + (File.Exists(target) ? "" : " (NOT FOUND)")));
-			if (configText != null) Console.Write(configText.EndsWith("\n") || configText.Length == 0 ? configText : configText + "\r\n");
+			// the rest of the config, without the lines shown above: `generator` ("made by"), and an absolute `path` ("target")
+			if (configText != null)
+			{
+				using (var reader = new StringReader(configText))
+				{
+					string line;
+					while ((line = reader.ReadLine()) != null)
+					{
+						var eq = line.IndexOf('=');
+						var key = eq > 0 ? line.Substring(0, eq).Trim() : null;
+						if (string.Equals(key, GeneratorKey, StringComparison.OrdinalIgnoreCase)) continue;
+						if (string.Equals(key, "path", StringComparison.OrdinalIgnoreCase)
+							&& string.Equals(line.Substring(eq + 1).Trim().Trim('"'), target, StringComparison.OrdinalIgnoreCase)) continue;
+						if (line.Trim().Length == 0) continue;
+						Console.WriteLine(line);
+					}
+				}
+			}
 			return 0;
 		}
 
