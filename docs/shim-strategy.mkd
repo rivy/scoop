@@ -36,8 +36,8 @@ Every path is relative to the shims directory (`resolve-path -relative`), which 
 
 ### Configuration
 
-1. If the executable contains an `RT_RCDATA` resource named `SHIM_CONFIG` (written by `shimgen --embed`), that is the config.
-2. Otherwise read the sidecar `<exe-basename>.shim` next to the executable. If it's missing, print `Couldn't find <name>.shim in <dir>` and exit 1 (`--shimgen-help` still works, and reports the missing config). A config without `path` prints `shim: ERR!: no ``path`` in the shim config (<source>)` and exits 1.
+1. If the executable contains an `RT_RCDATA` resource named `SHIM_CONFIG` (written by `shimgen`, which embeds by default), that is the config.
+2. Otherwise read a config file next to the executable: `<exe-file-name>.shim-config` (such as `jq.exe.shim-config`; the primary name, and what `shimgen --sidecar` writes), or, if that's missing, the older `<exe-basename>.shim` (such as `jq.shim`; what Scoop's `shim()` writes, kept for backward compatibility). The primary name includes the extension, so `jq.exe` and `jq.com` can't share one file. If both are missing, print `Couldn't find <name>.exe.shim-config (or <name>.shim) in <dir>` and exit 1 (`--shimgen-help` still works, and reports the missing config). A config without `path` prints `shim: ERR!: no ``path`` in the shim config (<source>)` and exits 1.
 3. Format: one `key = value` per line; keys are case-insensitive; values are trimmed.
    * `path`: target; resolved with `Path.Combine(<shim dir>, path)`, so relative and absolute paths both work.
    * `args`: fixed arguments placed before the caller's arguments.
@@ -110,24 +110,29 @@ Flags are matched case-insensitively and must appear as standalone tokens, anywh
 ```text
 shimgen [OPTIONS] TARGET [SHIM_NAME]
   OPTIONS: [--exclude <dir>]... [--relative] [--args "<extra args>"] [--env NAME=VALUE]... [--max-depth <N>]
-           [--description <text> | --description-from-target] [--embed] [--template <shim.exe>] [--noop | --dry-run]
+           [--description <text> | --description-from-target] [--embed | --sidecar] [--template <shim.exe>] [--noop | --dry-run]
   (`--path <target>` and `--output <shim>` are equivalent to TARGET and SHIM_NAME)
+shimgen --show SHIM
 ```
 
 * Arguments follow `ln TARGET LINK_NAME`:
   * `TARGET`: a bare name (no `\`, `/`, or `:`, such as `jq`) is looked up on PATH as `.com`/`.exe`, skipping the shim's own directory and any `--exclude <dir>`; the current directory isn't searched. It must match exactly once: more than one match is an error that lists them all. Any other path is resolved against the current directory (use `.\name.exe` for a file there).
   * `SHIM_NAME`: if missing, the TARGET base name in the current directory; if an existing directory (or ending in `\`), the TARGET base name in that directory. A name without an executable (PATHEXT) extension gets TARGET's (`python3.12` becomes `python3.12.exe`). The shim is always a PE executable, so only `.exe`/`.com` are inherited; a `.cmd` TARGET gets a `.exe` shim.
 * The target path is stored as an absolute path; `--relative` stores it relative to the shim's directory (falling back to absolute on another drive). Relative paths are computed by path segments, not `System.Uri`, which mangles `#` and `%`.
-* Errors: TARGET not found on PATH, ambiguous, or the shim itself; a missing shim directory. Warnings: a missing, non-`.exe`/`.com`, or shim-like (sidecar `.shim`) TARGET.
+* Errors: TARGET not found on PATH, ambiguous, or the shim itself; a missing shim directory. Warnings: a missing, non-`.exe`/`.com`, or shim-like TARGET (one with a config file or an embedded `SHIM_CONFIG`); an unused leftover config file (see below).
 * `--env NAME=VALUE` and `--max-depth N` write the `env.NAME` and `max_depth` config keys. `--noop` (or `--dry-run`) prints the shim, target, description, and config without writing anything. Usage errors print one line and `Try ``shimgen --help```, like `ln`; `--help` prints to stdout.
 * The `shim.exe` template is **embedded in `shimgen.exe`** as a managed resource named `shim.exe` (`csc /resource:shim.exe`), so no separate template file is needed. `--template` overrides it; a sibling `shim.exe` is the development fallback.
 * It writes the template to the shim path and then either:
-  * writes the sidecar `<name>.shim` (default; the same format `lib/core.ps1` writes), or
-  * `--embed`: writes the config into the output's `SHIM_CONFIG` `RT_RCDATA` resource (`BeginUpdateResource`/`UpdateResource`/`EndUpdateResource`). The result is a **single-file shim**.
+  * writes the config into the output's `SHIM_CONFIG` `RT_RCDATA` resource (default, or `--embed`; `BeginUpdateResource`/`UpdateResource`/`EndUpdateResource`). The result is a **single-file shim**, or
+  * `--sidecar`: writes the config file `<name>.exe.shim-config` (the same format `lib/core.ps1` writes to `<name>.shim`). The shim stays a byte-for-byte copy of the template.
+* Leftover config files: shimgen warns (and leaves the file) when an existing config file is no longer used, such as an old `<name>.shim` next to a new `<name>.exe.shim-config`, or either one next to a newly embedded shim.
+* Marker: every config shimgen writes ends with `generator = shimgen <version>` (the `shimgen.exe` assembly version). `shim.exe` ignores unknown keys, so the line is harmless, and `--shimgen-help` shows it. The marker is kept in the config, not in VERSIONINFO or a resource of its own, so marking a shim never changes the shim program itself (see the Defender note below).
+* `--show SHIM`: identifies SHIM **without running it**. The file is mapped with `LoadLibraryEx(LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE)`, so none of its code runs. It prints the program (VERSIONINFO `OriginalFilename` `shim.exe` and version, and whether the bytes match shimgen's built-in `shim.exe`), the description, the maker (the `generator` line, or "unknown" for a plain copy written by `lib/core.ps1`), the config source (`embedded`, the config file's path, or none), the resolved target (marked `NOT FOUND` if missing), and the config text. A file counts as a shim if its `OriginalFilename` is `shim.exe`, its bytes match the built-in template, or it has an embedded `SHIM_CONFIG`. Exit codes: 0 for a shim, 1 for anything else (including another flavor of shim with a config file), 2 for a missing file. SHIM without an extension also tries `.exe` and `.com`.
+* Without shimgen, the same facts are visible with standard tools: `(Get-Item x.exe).VersionInfo.OriginalFilename` is `shim.exe` for any shim, and the config file (or, for an embedded shim, the `SHIM_CONFIG` `RCDATA` resource, as listed by a resource viewer or `7z l x.exe`) holds the `generator` line.
 * File description: by default the shim keeps the template's (``SHIM [see `--shimgen-help`]``). `--description <text>` sets it, and `--description-from-target` uses TARGET's description (or file name) with `` (via SHIM [see `--shimgen-help`])`` appended; either rewrites the shim's `RT_VERSION` resource, keeping the template's other values. This is opt-in because copying another program's description onto a different, unsigned executable is a known malware disguise: Microsoft Defender blocked a development build that did it by default (`Behavior:Win32/DefenseEvasion.A!ml`).
 * Re-running against an existing shim replaces the binary and rewrites the config (the "modify" use case).
 * Status: `lib/core.ps1` doesn't call `shimgen` yet; Scoop still copies `shim.exe` and writes `.shim` itself. `shimgen` is a standalone tool for now.
-* Note: `--embed`, `--description`, and `--description-from-target` change the PE, so any Authenticode signature on the template becomes invalid.
+* Note: embedding (the default), `--description`, and `--description-from-target` change the PE, so any Authenticode signature on the template becomes invalid, and the shim no longer shares the template's file hash (and any reputation an antivirus has given that hash). Use `--sidecar` for an unchanged copy.
 
 ## Build
 
@@ -229,5 +234,5 @@ Planned steps for the port branch. Ordering and acceptance tests are also in the
 5. **Relative paths:** if relocatable shims are kept (D4), make `shim()` write relative paths only for the `rivy` flavor and fix `Get-ShimTarget` (finding 3).
 6. **CMD shims:** carry the hand-off `.bat`/`.cmd` shim, the exit-code-correct `.ps1` CMD shim, and the update-safe `scoop.cmd` + environment pipe into upstream's `shim()` / `bin/scoop.ps1`. Keep upstream's `sh` shims and `warn_on_overwrite`.
 7. **Reproducible build:** merge `wan/xrf.repro` into the new `build.ps1` and extend it to `shimgen.exe` (see [Reproducible builds](#reproducible-builds)). Publish checksums.
-8. **`shimgen` integration (optional, later):** a config such as `shim_embed = true` could make `shim()` call `shimgen --embed`. `Get-ShimTarget` would then need to read the embedded resource; `shimgen` could gain a `--show` option for that.
+8. **`shimgen` integration (optional, later):** a config such as `shim_embed = true` could make `shim()` call `shimgen` (which embeds by default; `--sidecar` otherwise). `Get-ShimTarget` would then need to read the embedded resource, for example via `shimgen --show`.
 9. **Tests (Pester):** quoted and unquoted `path`; relative and absolute `path`; `args` ordering; pass-through text kept verbatim (spaces, quotes, trailing backslashes); `--shimgen-*` stripped; exit-code propagation; `SHIM_*` rules (unset, "me", "mine", foreign); embedded config overrides the sidecar; `System32` target from the 64-bit shim; `scoop.cmd` rewrite while running; environment pipe updates the caller's `PATH`.
