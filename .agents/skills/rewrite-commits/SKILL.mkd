@@ -79,7 +79,7 @@ For each planned commit, in order:
 
 ### Writing the message body
 
-The header states _what_ changed; only add a body when the header alone doesn't cover it, and even then keep body text a _what_, not a _why_, except in a `## why` section — see [`../../spec-commits.mkd`](../../spec-commits.mkd) for the full escalation ladder (`## why` / `## notes` / `## refs`).
+The header states _what_ changed; only add a body when the header alone doesn't cover it, and even then keep body text a _what_, not a _why_, except in a `## why` section — see [`../../spec-commits.mkd`](../../spec-commits.mkd) for the full escalation ladder (`## why` / `## notes` / `## refs`, with the older heading forms it still accepts) and the 90-character header limit.
 
 Check real history (`git log <base>~30..<base>`) for the tone before writing anything non-trivial — the voice should read as this repo's, not as a generic AI summary.
 

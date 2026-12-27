@@ -62,7 +62,7 @@ Typical flows:
 The canonical, detailed versions live in `.agents/` (readable by people too), so they are kept in one place:
 
 * [`.agents/project-guide.mkd`](../.agents/project-guide.mkd): setup, workflows (build, test, lint, tools), coding conventions (PowerShell 2 rules, C# 5, text-file rules, Markdown rules), and gotchas.
-* [`.agents/spec-commits.mkd`](../.agents/spec-commits.mkd): commit messages (`type ~ (scope) summary`, `# [why]` bodies, binaries committed separately, no AI attribution).
+* [`.agents/spec-commits.mkd`](../.agents/spec-commits.mkd): commit messages (`type ~ (scope) summary`, headers of at most 90 characters, `## why` bodies, commits split into source, tests, docs, then binaries, no AI attribution).
 * [`.agents/project-structure.mkd`](../.agents/project-structure.mkd): directory and function maps, and how the pieces fit.
 
 In short: every text file is UTF-8 without BOM, CRLF, with a final newline and no trailing whitespace (enforced by `test/00-Project.Tests.ps1`, which scans all files); new Markdown files use `.mkd`; `bin/`, `lib/`, `libexec/` stay PowerShell 2 compatible; tests run in Windows PowerShell 5.1 with Pester >= 4.0.7 (`dbin\test.cmd`); a quick style check is `.agents\tools\check-style.ps1 -Changed`.

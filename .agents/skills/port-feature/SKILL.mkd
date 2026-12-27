@@ -58,7 +58,7 @@ Outcomes:
 
 ## 4. Commit
 
-Follow [`../../spec-commits.mkd`](../../spec-commits.mkd). One feature per commit or short series, for example `change ~ (shim) add 'rivy' shim flavor selectable via 'scoop config shim'`. Add a `# [refs]` section naming the original fork commits (short SHAs) so the history can be followed across the eventual `-s ours` join.
+Follow [`../../spec-commits.mkd`](../../spec-commits.mkd). One feature per commit or short series, for example `change ~ (shim) add 'rivy' shim flavor selectable via 'scoop config shim'`. Add a `## refs` section naming the original fork commits (short SHAs) so the history can be followed across the eventual `-s ours` join.
 
 ## 5. Update the records
 
