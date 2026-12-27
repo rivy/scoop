@@ -261,16 +261,20 @@ if (Test-Path -LiteralPath $ShimGenExe -PathType Leaf) {
     $show = @(& $ShimGenExe --show $posExe)
     $showExit = $LASTEXITCODE
     $showText = $show -join "`n"
-    Add-Result -Case 'shimgen --show (embedded shim)' -Ok (($showExit -eq 0) -and ($showText -match 'made by\s+: shimgen \d') -and ($showText -match 'program\s+: shim\.exe \S+ \(modified; embedded config\)') -and ($showText -match 'config\s+: embedded') -and ($showText -match ('target\s+: ' + [regex]::Escape($cmdExe)))) -Detail "exit=$showExit"
+    Add-Result -Case 'shimgen --show (embedded shim)' -Ok (($showExit -eq 0) -and ($showText -match 'made by\s+: shimgen \d') -and ($showText -match 'template\s+: shim\.exe \S+ \(modified; embedded config\)') -and ($showText -match 'config\s+: embedded') -and ($showText -match ('target\s+: ' + [regex]::Escape($cmdExe)))) -Detail "exit=$showExit"
 
     $show = @(& $ShimGenExe --show $genOut)
     $showExit = $LASTEXITCODE
     $showText = $show -join "`n"
-    Add-Result -Case 'shimgen --show (sidecar shim, unmodified)' -Ok (($showExit -eq 0) -and ($showText -match 'program\s+: shim\.exe \S+ \(unmodified\)') -and ($showText -match ('config\s+: ' + [regex]::Escape($sidecar)))) -Detail "exit=$showExit"
+    Add-Result -Case 'shimgen --show (sidecar shim, unmodified)' -Ok (($showExit -eq 0) -and ($showText -match 'template\s+: shim\.exe \S+\s*(\r?\n|$)') -and ($showText -match ('config\s+: ' + [regex]::Escape($sidecar)))) -Detail "exit=$showExit"
 
     $null = & $ShimGenExe --show $cmdExe 2>&1
     $showExit = $LASTEXITCODE
     Add-Result -Case 'shimgen --show (not a shim, exit 1)' -Ok ($showExit -eq 1) -Detail "exit=$showExit"
+
+    $showText = (@(& $ShimGenExe --show $sidecar 2>&1) | ForEach-Object { "$_" }) -join "`n"
+    $showExit = $LASTEXITCODE
+    Add-Result -Case 'shimgen --show (config file points to its shim)' -Ok (($showExit -eq 1) -and ($showText -match 'a shim config file; for its shim') -and ($showText -match [regex]::Escape($genOut)) -and ($showText -notmatch 'has a config file')) -Detail "exit=$showExit"
 } else {
     Add-Skip -Case 'shimgen cases' -Detail "not found: $ShimGenExe"
 }
