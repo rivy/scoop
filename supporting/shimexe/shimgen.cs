@@ -18,8 +18,8 @@ using System.Text;
 namespace shimgen
 {
 	// creates (or modifies, by re-running against the same --output) a shim executable;
-	// by default, writes a sidecar `name.shim` config file (matching Scoop's current shim.exe behavior);
-	// with --embed, instead writes the config directly into the shim exe's own SHIM_CONFIG resource
+	// by default, writes the config directly into the shim exe's own SHIM_CONFIG resource (a single-file shim);
+	// with --sidecar, instead writes a sidecar `name.exe.shim-config` config file (`shim.exe` also reads Scoop's `name.shim`)
 	class ShimGen
 	{
 		[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
@@ -35,17 +35,49 @@ namespace shimgen
 		[DllImport("kernel32.dll", SetLastError = true)]
 		static extern bool EndUpdateResource(IntPtr hUpdate, bool fDiscard);
 
+		// used by `--show` to read a shim's resources without running it (the file is mapped as data only)
+		[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+		static extern IntPtr LoadLibraryEx(string lpFileName, IntPtr hFile, uint dwFlags);
+
+		[DllImport("kernel32.dll", SetLastError = true)]
+		static extern bool FreeLibrary(IntPtr hModule);
+
+		[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+		static extern IntPtr FindResource(IntPtr hModule, string lpName, IntPtr lpType);
+
+		[DllImport("kernel32.dll", SetLastError = true)]
+		static extern IntPtr LoadResource(IntPtr hModule, IntPtr hResInfo);
+
+		[DllImport("kernel32.dll", SetLastError = true)]
+		static extern IntPtr LockResource(IntPtr hResData);
+
+		[DllImport("kernel32.dll", SetLastError = true)]
+		static extern uint SizeofResource(IntPtr hModule, IntPtr hResInfo);
+
+		const uint LOAD_LIBRARY_AS_DATAFILE = 0x02;
+		const uint LOAD_LIBRARY_AS_IMAGE_RESOURCE = 0x20;
+
 		const int RT_RCDATA = 10;
 		const int RT_VERSION = 16;
 		const int VersionResourceId = 1;
 		const string ShimConfigResourceName = "SHIM_CONFIG"; // must match `shim.cs`'s embedded resource name
+		const string ShimTemplateOriginalFilename = "shim.exe"; // `shim.exe`'s VERSIONINFO OriginalFilename (kept by shimgen)
 		const ushort LANG_NEUTRAL = 0; // `csc` writes the VERSIONINFO resource as language neutral; replacing it needs the same language
 
 		const string TemplateResourceName = "shim.exe"; // must match the `csc /resource:` identifier in build.ps1
 		const string DescriptionSuffix = " (via SHIM [see `--shimgen-help`])";
 
 		// options that take a value
-		static readonly string[] ValueOptions = { "--output", "-o", "--path", "-p", "--args", "-a", "--template", "--exclude", "-x", "--env", "-e", "--max-depth", "--description" };
+		static readonly string[] ValueOptions = { "--output", "-o", "--path", "-p", "--args", "-a", "--template", "--exclude", "-x", "--env", "-e", "--max-depth", "--description", "--show" };
+
+		// shimgen's own identity, written into each shim's config as `generator = shimgen <version>`
+		// * kept in the config (sidecar or embedded) so that marking a shim never changes the shim binary
+		//   (a default, sidecar shim stays a byte-for-byte copy of the template; see `--show`)
+		const string GeneratorKey = "generator";
+		static string Generator
+		{
+			get { return "shimgen " + Assembly.GetExecutingAssembly().GetName().Version; }
+		}
 
 		const int HelpColumn = 32;
 
@@ -82,6 +114,7 @@ namespace shimgen
 			Console.WriteLine("Usage: shimgen [OPTION]... TARGET SHIM_NAME");
 			Console.WriteLine("       shimgen [OPTION]... TARGET");
 			Console.WriteLine("       shimgen [OPTION]... TARGET DIRECTORY");
+			Console.WriteLine("       shimgen --show SHIM");
 			Console.WriteLine();
 			Console.WriteLine("Options:");
 			WriteHelpItem("-a, --args <ARGS>", "arguments to put before those passed to the shim");
@@ -89,7 +122,8 @@ namespace shimgen
 			WriteHelpItem("    --max-depth <N>", "recursion limit (default 8; 0 disables)");
 			WriteHelpItem("-x, --exclude <DIR>", "skip DIR when finding a bare-name TARGET on PATH", "(repeatable)");
 			WriteHelpItem("    --relative", "store TARGET's path relative to the shim", "(default: absolute)");
-			WriteHelpItem("    --embed", "store the configuration inside the shim", "(default: a SHIM_NAME.shim file beside it)");
+			WriteHelpItem("    --embed", "store the configuration inside the shim", "(the default)");
+			WriteHelpItem("    --sidecar", "store the configuration in a file beside the", "shim, SHIM_NAME.shim-config (eg, jq.exe.shim-config),", "leaving the shim program unchanged");
 			WriteHelpItem("    --description <TEXT>", "set the shim's file description");
 			WriteHelpItem("    --description-from-target", "use TARGET's file description (or file name),", "with \"" + DescriptionSuffix.Trim() + "\" added");
 			WriteHelpItem("    --template <EXE>", "shim program to copy (default: shimgen's", "built-in shim.exe)");
@@ -97,11 +131,14 @@ namespace shimgen
 			WriteHelpItem("-o, --output <SHIM_NAME>", "same as the SHIM_NAME (or DIRECTORY) argument");
 			WriteHelpItem("    --noop", "show the shim, target, description, and", "configuration, without writing anything");
 			WriteHelpItem("    --dry-run", "same as --noop");
+			WriteHelpItem("    --show <SHIM>", "identify SHIM without running it: who made it,", "its configuration, and its target");
 			WriteHelpItem("-h, --help", "show this help");
 			Console.WriteLine();
 			Console.WriteLine("In the 1st form, create the shim SHIM_NAME for TARGET.");
 			Console.WriteLine("In the 2nd form, create the shim in the current directory, named after TARGET.");
 			Console.WriteLine("In the 3rd form, create the shim in DIRECTORY, named after TARGET.");
+			Console.WriteLine("In the 4th form, show what SHIM is; exit 1 if it isn't a shim. SHIM is read");
+			Console.WriteLine("as data only and is never run.");
 			Console.WriteLine("A SHIM_NAME without an executable (PATHEXT) extension gets TARGET's: .exe, or");
 			Console.WriteLine(".com for a .com TARGET.");
 			Console.WriteLine();
@@ -109,6 +146,10 @@ namespace shimgen
 			Console.WriteLine("skipping the shim's directory; the current directory isn't searched. It must");
 			Console.WriteLine("match exactly once. Any other TARGET is a path, relative to the current");
 			Console.WriteLine("directory (use `.\\NAME.exe` for a file there).");
+			Console.WriteLine();
+			Console.WriteLine("Each shim's configuration records `" + GeneratorKey + " = shimgen <VERSION>`. With");
+			Console.WriteLine("--sidecar and no description option, the shim is an unchanged copy of the");
+			Console.WriteLine("shim program.");
 			Console.WriteLine();
 			Console.WriteLine("Running shimgen again for an existing shim replaces it and its configuration.");
 			Console.WriteLine("Without --description or --description-from-target, the shim keeps the");
@@ -118,8 +159,8 @@ namespace shimgen
 
 		static int Main(string[] args)
 		{
-			string output = null, path = null, targetArgs = null, template = null, maxDepth = null, description = null;
-			bool embed = false, relative = false, noop = false, optionsDone = false, targetDescription = false;
+			string output = null, path = null, targetArgs = null, template = null, maxDepth = null, description = null, show = null;
+			bool embed = true, relative = false, noop = false, optionsDone = false, targetDescription = false;
 			var envLines = new System.Collections.Generic.List<string>();
 			var excludeDirs = new System.Collections.Generic.List<string>();
 			var positional = new System.Collections.Generic.List<string>();
@@ -168,6 +209,9 @@ namespace shimgen
 					case "--embed":
 						embed = true;
 						break;
+					case "--sidecar":
+						embed = false;
+						break;
 					case "--relative":
 						relative = true;
 						break;
@@ -178,6 +222,9 @@ namespace shimgen
 					case "--noop":
 					case "--dry-run":
 						noop = true;
+						break;
+					case "--show":
+						show = args[++i];
 						break;
 					case "--env":
 					case "-e":
@@ -207,6 +254,15 @@ namespace shimgen
 					default:
 						return UsageError("ERR!: unrecognized option: " + args[i]);
 				}
+			}
+
+			if (show != null)
+			{
+				if (positional.Count > 0 || args.Length != 2)
+				{
+					return UsageError("ERR!: `--show` takes only SHIM (no TARGET or other options)");
+				}
+				return Show(show);
 			}
 
 			// TARGET [SHIM_NAME] (positional), or the equivalent `--path`/`--output` options
@@ -312,9 +368,14 @@ namespace shimgen
 			{
 				Console.Error.WriteLine("shimgen: WARN: target isn't an `.exe`/`.com`; the shim launches it with CreateProcess, which may not run it as expected: " + targetFull);
 			}
-			if (File.Exists(Path.ChangeExtension(targetFull, ".shim")))
+			var targetConfig = FindExternalConfig(targetFull);
+			if (targetConfig != null)
 			{
-				Console.Error.WriteLine("shimgen: WARN: target looks like another shim (has a sidecar `.shim`): " + targetFull);
+				Console.Error.WriteLine("shimgen: WARN: target looks like another shim (has a config file, " + Path.GetFileName(targetConfig) + "): " + targetFull);
+			}
+			else if (File.Exists(targetFull) && ReadEmbeddedConfig(targetFull) != null)
+			{
+				Console.Error.WriteLine("shimgen: WARN: target looks like another shim (has an embedded config): " + targetFull);
 			}
 
 			var configPath = targetFull;
@@ -341,6 +402,7 @@ namespace shimgen
 			{
 				configText += envLine + "\r\n";
 			}
+			configText += GeneratorKey + " = " + Generator + "\r\n";
 
 			// shim file description (opt-in; o/w the template's is kept): `--description <text>`, or with `--description-from-target`,
 			// TARGET's file description (or file name) + suffix
@@ -404,20 +466,172 @@ namespace shimgen
 			// with a description, replace the shim's VERSIONINFO (keeping the template's other values); with --embed, add the config
 			var versionInfo = description != null ? BuildVersionInfo(FileVersionInfo.GetVersionInfo(outputFull), description) : null;
 			UpdateShimResources(outputFull, versionInfo, embed ? Encoding.UTF8.GetBytes(configText) : null);
+			var externalPaths = ExternalConfigPaths(outputFull);
+			var sidecarPath = externalPaths[0]; // `NAME.exe.shim-config` (primary)
 			if (!embed)
 			{
-				var sidecarPath = Path.Combine(outputDir, Path.GetFileNameWithoutExtension(outputFull) + ".shim");
 				File.WriteAllText(sidecarPath, configText);
+			}
+			foreach (var externalPath in externalPaths)
+			{
+				if ((embed || externalPath != sidecarPath) && File.Exists(externalPath))
+				{
+					Console.Error.WriteLine("shimgen: WARN: the shim's new " + (embed ? "embedded config" : Path.GetFileName(sidecarPath)) + " overrides the existing (now unused) config file: " + externalPath);
+				}
 			}
 
 			Console.WriteLine(outputFull + " -> " + configPath);
 			return 0;
 		}
 
+		// external config files of the shim at `shimFull`, in `shim.exe`'s precedence order:
+		// `NAME.exe.shim-config` (full file name; primary, and what `--sidecar` writes), then `NAME.shim` (Scoop's; for backward compatibility)
+		static string[] ExternalConfigPaths(string shimFull)
+		{
+			var dir = Path.GetDirectoryName(shimFull);
+			return new[] { shimFull + ".shim-config", Path.Combine(dir, Path.GetFileNameWithoutExtension(shimFull) + ".shim") };
+		}
+
+		// the external config file `shim.exe` would use for the shim at `shimFull`; null if none exists
+		static string FindExternalConfig(string shimFull)
+		{
+			foreach (var candidate in ExternalConfigPaths(shimFull))
+			{
+				if (File.Exists(candidate)) return candidate;
+			}
+			return null;
+		}
+
 		// a "bare name" has no directory or drive component (eg, `jq` or `jq.exe`) and is found via PATH
 		static bool IsBareName(string path)
 		{
 			return path.IndexOfAny(new[] { '\\', '/', ':' }) < 0;
+		}
+
+		// `--show SHIM`: identify SHIM without running it (its resources are read with the file mapped as data only)
+		// * exit 0 for a shim (this fork's `shim.exe`, a copy, or a shimgen-made shim); 1 for anything else; 2 for a missing SHIM
+		static int Show(string shim)
+		{
+			var shimFull = Path.GetFullPath(shim);
+			if (!File.Exists(shimFull) && !Path.HasExtension(shimFull))
+			{
+				foreach (var ext in new[] { ".exe", ".com" })
+				{
+					if (File.Exists(shimFull + ext)) { shimFull += ext; break; }
+				}
+			}
+			if (!File.Exists(shimFull))
+			{
+				Console.Error.WriteLine("shimgen: ERR!: no such file: " + shimFull);
+				return 2;
+			}
+			var dir = Path.GetDirectoryName(shimFull);
+			var sidecarPath = FindExternalConfig(shimFull);
+
+			bool isProgram;
+			var embeddedConfig = ReadEmbeddedConfig(shimFull, out isProgram);
+
+			FileVersionInfo versionInfo = null;
+			try { versionInfo = FileVersionInfo.GetVersionInfo(shimFull); }
+			catch (Exception) { /* no readable version info */ }
+			var originalFilename = versionInfo != null ? (versionInfo.OriginalFilename ?? "").Trim() : "";
+			var isShimProgram = string.Equals(originalFilename, ShimTemplateOriginalFilename, StringComparison.OrdinalIgnoreCase);
+
+			var templateBytes = GetEmbeddedTemplateBytes();
+			var sameAsTemplate = templateBytes != null && SameBytes(shimFull, templateBytes);
+
+			string configText = null, configSource = "none found";
+			if (embeddedConfig != null) { configText = embeddedConfig; configSource = "embedded"; }
+			else if (sidecarPath != null) { configText = File.ReadAllText(sidecarPath); configSource = sidecarPath; }
+
+			var isShim = isProgram && (isShimProgram || sameAsTemplate || embeddedConfig != null);
+			if (!isShim)
+			{
+				Console.Error.WriteLine("shimgen: not a shim: " + shimFull);
+				if (configText != null) Console.Error.WriteLine("shimgen: (has a config file, " + Path.GetFileName(sidecarPath) + "; maybe another kind of shim)");
+				return 1;
+			}
+
+			var generator = ConfigValue(configText, GeneratorKey);
+			var configuredPath = ConfigValue(configText, "path");
+			string target = null;
+			if (!string.IsNullOrEmpty(configuredPath))
+			{
+				configuredPath = configuredPath.Trim('"'); // upstream Scoop writes a quoted `path`
+				try { target = Path.GetFullPath(Path.Combine(dir, configuredPath)); }
+				catch (Exception) { target = configuredPath; }
+			}
+
+			string program = "shim.exe";
+			if (versionInfo != null && !string.IsNullOrEmpty(versionInfo.FileVersion)) program += " " + versionInfo.FileVersion;
+			if (templateBytes != null) program += sameAsTemplate ? " (same as shimgen's built-in shim.exe)" : " (differs from shimgen's built-in shim.exe)";
+
+			Console.WriteLine("shimgen: shim        : " + shimFull);
+			Console.WriteLine("shimgen: program     : " + program);
+			Console.WriteLine("shimgen: description : " + (versionInfo != null ? versionInfo.FileDescription : ""));
+			Console.WriteLine("shimgen: made by     : " + (string.IsNullOrEmpty(generator) ? "unknown (no `" + GeneratorKey + "` in the config)" : generator));
+			Console.WriteLine("shimgen: config      : " + configSource);
+			Console.WriteLine("shimgen: target      : " + (target == null ? "none (`path` is missing)" : target + (File.Exists(target) ? "" : " (NOT FOUND)")));
+			if (configText != null) Console.Write(configText.EndsWith("\n") || configText.Length == 0 ? configText : configText + "\r\n");
+			return 0;
+		}
+
+		// the SHIM_CONFIG resource text of the program at `path` (same lookup as `shim.exe`); null if absent
+		// * the file is mapped as data only (never run); `isProgram` is false if it can't be mapped (not a PE file)
+		static string ReadEmbeddedConfig(string path, out bool isProgram)
+		{
+			var hModule = LoadLibraryEx(path, IntPtr.Zero, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+			isProgram = hModule != IntPtr.Zero;
+			if (!isProgram) return null;
+			try { return ReadTextResource(hModule, ShimConfigResourceName); }
+			finally { FreeLibrary(hModule); }
+		}
+
+		static string ReadEmbeddedConfig(string path)
+		{
+			bool isProgram;
+			return ReadEmbeddedConfig(path, out isProgram);
+		}
+
+		// UTF-8 text of the RT_RCDATA resource `name` in `hModule`; null if absent
+		static string ReadTextResource(IntPtr hModule, string name)
+		{
+			var hResInfo = FindResource(hModule, name, (IntPtr)RT_RCDATA);
+			if (hResInfo == IntPtr.Zero) return null;
+			var size = SizeofResource(hModule, hResInfo);
+			var hResData = LoadResource(hModule, hResInfo);
+			if (hResData == IntPtr.Zero || size == 0) return null;
+			var pData = LockResource(hResData);
+			if (pData == IntPtr.Zero) return null;
+			var bytes = new byte[size];
+			Marshal.Copy(pData, bytes, 0, (int)size);
+			return Encoding.UTF8.GetString(bytes);
+		}
+
+		// value of the last `key = value` config line for `key` (case-insensitive, like `shim.exe`); null if absent
+		static string ConfigValue(string configText, string key)
+		{
+			if (configText == null) return null;
+			string value = null;
+			using (var reader = new StringReader(configText))
+			{
+				string line;
+				while ((line = reader.ReadLine()) != null)
+				{
+					var eq = line.IndexOf('=');
+					if (eq > 0 && string.Equals(line.Substring(0, eq).Trim(), key, StringComparison.OrdinalIgnoreCase)) value = line.Substring(eq + 1).Trim();
+				}
+			}
+			return value;
+		}
+
+		static bool SameBytes(string path, byte[] bytes)
+		{
+			var info = new FileInfo(path);
+			if (info.Length != bytes.Length) return false;
+			var fileBytes = File.ReadAllBytes(path);
+			for (var i = 0; i < bytes.Length; i++) if (fileBytes[i] != bytes[i]) return false;
+			return true;
 		}
 
 		// does `name` end in an executable extension (one listed in PATHEXT)?
